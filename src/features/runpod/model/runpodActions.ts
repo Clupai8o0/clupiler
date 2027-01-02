@@ -10,7 +10,7 @@ export const RUNPOD_FIELDS = new Map<string, readonly string[]>([
   ["runpod.stop", ["run"]],
   ["runpod.bill", ["run"]],
   ["runpod.image", ["run", "prompt", "width", "height", "count", "seed", "folder", "name"]],
-  ["runpod.image.result", ["job"]],
+  ["runpod.image.result", ["job", "run"]],
 ]);
 
 export function isPictureAction(action: string) {

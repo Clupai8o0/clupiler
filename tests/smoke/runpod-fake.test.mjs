@@ -46,26 +46,37 @@ async function eventually(read, predicate = Boolean, timeout = 1500) {
   assert.fail(`condition did not arrive: ${JSON.stringify(last)}`);
 }
 
-async function freePort(pair = false) {
+async function freePort(count = 1) {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const first = netServer();
-    first.listen(0, "127.0.0.1");
-    await once(first, "listening");
+    // Stay above the ports reserved by the app smoke, including during reservation.
+    first.listen(45000 + Math.floor(Math.random() * (20000 - count)), "127.0.0.1");
+    try {
+      await once(first, "listening");
+    } catch {
+      continue;
+    }
     const port = first.address().port;
-    const second = netServer();
-    let usable = port < 65535;
-    if (pair && usable) {
-      try {
-        second.listen(port + 1, "127.0.0.1");
-        await once(second, "listening");
-      } catch {
-        usable = false;
+    const held = [first];
+    let usable = port + count - 1 <= 65535 && (port > 43876 || port + count - 1 < 43871);
+    if (usable) {
+      for (let offset = 1; offset < count; offset += 1) {
+        const next = netServer();
+        held.push(next);
+        try {
+          next.listen(port + offset, "127.0.0.1");
+          await once(next, "listening");
+        } catch {
+          usable = false;
+          break;
+        }
       }
     }
-    if (second.listening) {
-      await new Promise((done) => second.close(done));
+    for (const server of held) {
+      if (server.listening) {
+        await new Promise((done) => server.close(done));
+      }
     }
-    await new Promise((done) => first.close(done));
     if (usable) {
       return port;
     }
@@ -123,7 +134,7 @@ function command(script, args, options = {}) {
 async function fixture(t, detached = false) {
   const directory = await mkdtemp(join(tmpdir(), "runpod-fake-test-"));
   const logfile = join(directory, "requests.json");
-  const port = await freePort(true);
+  const port = await freePort(5);
   let child;
   let closed;
   t.after(async () => {
@@ -411,6 +422,203 @@ test("a picture pod serves ComfyUI: queue, history and real PNG files", async (t
   assert.equal((await comfy("/prompt", { method: "POST", body: { prompt: {} } })).status, 400);
   await f.call("/pods", "POST", { ...body, env: { ...body.env, VLLM_API_KEY: modelKey } });
   assert.deepEqual((await f.control()).violations.map((v) => v.kind), ["bad-comfyui-graph", "model-key-in-comfyui"]);
+});
+
+function picturePod(f) {
+  return f.temporary({
+    image: "runpod/comfyui:pinned", gpu: { id: "NVIDIA GeForce RTX 4090" }, disk: 42,
+    env: { CL_FETCH: "1", CL_MODEL: "Comfy-Org/Z-Image-Turbo" },
+  });
+}
+
+function pictureGraph(width = 16) {
+  return {
+    5: { class_type: "CLIPTextEncode", inputs: { text: "a bird" } },
+    7: { class_type: "EmptySD3LatentImage", inputs: { width, height: 24, batch_size: 1 } },
+    10: { class_type: "SaveImage", inputs: {} },
+  };
+}
+
+test("text and picture pods keep their progress, logs and ports when a slot is deleted and reused", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 400, loadMs: 0, pictureMs: 0 });
+  const text = await f.call("/pods", "POST", f.temporary());
+  await f.running(text.id);
+  await eventually(() => http(f.port + 1, "/health"), (value) => value.status === 200);
+  const picture = await f.call("/pods", "POST", picturePod(f));
+  const started = await f.running(picture.id);
+  assert.equal(started.ssh.direct.port, 2223);
+  assert.equal(started.ssh.direct.command, "ssh root@127.0.0.1 -p 2223");
+  assert.equal(started.runtime.ports[0].public, 2223);
+  assert.equal((await f.call(`/pods/${text.id}`)).runtime.ports[0].public, 2222);
+  const progress = JSON.parse((await f.exec(picture.id)).stdout);
+  assert.equal(progress.state, "downloading");
+  assert.equal(progress.total, 20690152836);
+  assert.equal((await http(f.port + 1, "/health")).status, 200);
+  assert.equal((await http(f.port + 2, "/system_stats")).status, 503);
+  assert.match((await f.exec(text.id, "clupiler-log")).stdout, /Application startup complete/);
+  assert.match((await f.exec(picture.id, "clupiler-log")).stdout, /download still running/);
+  await eventually(() => http(f.port + 2, "/system_stats"), (value) => value.status === 200);
+  assert.equal((await http(f.port + 1, "/system_stats")).status, 404);
+  assert.equal((await http(f.port + 2, "/v1/models", { token: modelKey })).status, 404);
+  const oldSocket = createConnection({ host: "127.0.0.1", port: f.port + 1 });
+  t.after(() => oldSocket.destroy());
+  await once(oldSocket, "connect");
+  const disconnected = once(oldSocket, "close");
+  await f.call(`/pods/${text.id}`, "DELETE");
+  await disconnected;
+  await assert.rejects(http(f.port + 1, "/health"));
+  assert.equal((await http(f.port + 2, "/system_stats")).status, 200);
+  const job = (await http(f.port + 2, "/prompt", { method: "POST", body: { prompt: pictureGraph() } })).data.prompt_id;
+  await f.control({ downloadMs: 0 });
+  const replacement = await f.call("/pods", "POST", f.temporary({
+    env: { CL_FETCH: "1", CL_MODEL: "repo/replacement", VLLM_API_KEY: "replacement-key" },
+  }));
+  assert.equal((await f.running(replacement.id)).ssh.direct.port, 2222);
+  assert.equal((await http(f.port + 1, "/v1/models", { token: "replacement-key" })).data.data[0].id, "repo/replacement");
+  assert.match((await http(f.port + 1, "/metrics")).text, /vllm:generation_tokens_total 0\n/);
+  assert.ok((await http(f.port + 2, `/history/${job}`)).data[job]);
+  assert.deepEqual((await f.control()).violations, []);
+});
+
+test("four model servers isolate names, authentication, chat metrics and picture jobs", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0, pictureMs: 0 });
+  const bodies = [f.temporary(), f.temporary({
+    args: "vllm --model repo/other --served-model-name other-model",
+    env: { CL_FETCH: "1", CL_MODEL: "repo/other", VLLM_API_KEY: "other-key" },
+  }), picturePod(f), picturePod(f)];
+  const pods = [];
+  for (const [index, body] of bodies.entries()) {
+    const pod = await f.call("/pods", "POST", body);
+    const running = await f.running(pod.id);
+    pods.push(pod);
+    assert.equal(running.ssh.direct.port, 2222 + index);
+    assert.equal(running.runtime.ports[0].public, 2222 + index);
+  }
+  assert.equal((await http(f.port + 1, "/v1/models", { token: modelKey })).data.data[0].id, "smoke-model");
+  assert.equal((await http(f.port + 2, "/v1/models", { token: "other-key" })).data.data[0].id, "other-model");
+  assert.equal((await http(f.port + 2, "/v1/models", { token: modelKey })).status, 401);
+  const chat = (offset, token, text) => http(f.port + offset, "/v1/chat/completions", {
+    method: "POST", token, body: { messages: [{ role: "user", content: text }] },
+  });
+  assert.equal((await chat(1, modelKey, "hello first")).data.model, "smoke-model");
+  await chat(1, modelKey, "hello again");
+  assert.equal((await chat(2, "other-key", "hello")).data.model, "other-model");
+  assert.match((await http(f.port + 1, "/metrics")).text, /vllm:generation_tokens_total 10\n/);
+  assert.match((await http(f.port + 1, "/metrics")).text, /vllm:prompt_tokens_total 4\n/);
+  assert.match((await http(f.port + 2, "/metrics")).text, /vllm:generation_tokens_total 5\n/);
+  assert.match((await http(f.port + 2, "/metrics")).text, /vllm:prompt_tokens_total 1\n/);
+  const state = await f.control();
+  for (const [index, pod] of pods.entries()) {
+    const snapshot = state.pods.find((value) => value.id === pod.id);
+    assert.equal(snapshot.model, bodies[index].env.CL_MODEL);
+    assert.equal(snapshot.chatCalls, [2, 1, 0, 0][index]);
+  }
+  const first = (await http(f.port + 3, "/prompt", { method: "POST", body: { prompt: pictureGraph() } })).data.prompt_id;
+  assert.deepEqual((await http(f.port + 4, `/history/${first}`)).data, {});
+  assert.deepEqual((await http(f.port + 4, "/queue")).data, { queue_running: [], queue_pending: [] });
+  const image = (await http(f.port + 3, `/history/${first}`)).data[first].outputs[10].images[0];
+  assert.equal((await http(f.port + 4, `/view?filename=${image.filename}`)).status, 404);
+  const second = (await http(f.port + 4, "/prompt", { method: "POST", body: { prompt: pictureGraph(32) } })).data.prompt_id;
+  for (const [offset, id, width] of [[3, first, 16], [4, second, 32]]) {
+    const filename = (await http(f.port + offset, `/history/${id}`)).data[id].outputs[10].images[0].filename;
+    const bytes = Buffer.from(await (await fetch(`http://127.0.0.1:${f.port + offset}/view?filename=${filename}`)).arrayBuffer());
+    assert.equal(bytes.readUInt32BE(16), width);
+  }
+  const overflow = await f.call("/pods", "POST", f.temporary());
+  await eventually(() => f.call(`/pods/${overflow.id}`), (pod) => pod.status === "ERROR");
+  assert.equal((await command(controlScript, [String(f.port), "pods", "5", "4"])).code, 0);
+  assert.equal((await command(controlScript, [String(f.port), "gpu", "NVIDIA GeForce RTX 4090", "1"])).code, 0);
+  for (const pod of [...pods, overflow]) {
+    await f.call(`/pods/${pod.id}`, "DELETE");
+  }
+  assert.equal((await command(controlScript, [String(f.port), "settled", "5"])).code, 0);
+  const checked = await command(fake, [f.logfile, String(f.port), "--check"]);
+  assert.equal(checked.code, 0, checked.stderr);
+  for (let offset = 0; offset <= 4; offset += 1) {
+    await assert.rejects(http(f.port + offset, "/"));
+  }
+});
+
+test("model controls match HF repos, count one pod's chats and wait for every matching pod to stop", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0 });
+  const check = (...args) => command(controlScript, [String(f.port), ...args]);
+  let onFinished = false;
+  const on = check("on", model).then((result) => { onFinished = true; return result; });
+  await sleep(100);
+  assert.equal(onFinished, false);
+  const first = await f.call("/pods", "POST", f.temporary());
+  await f.running(first.id);
+  assert.equal((await on).code, 0);
+  const second = await f.call("/pods", "POST", f.temporary());
+  await f.running(second.id);
+  assert.equal((await check("off", "smoke-model")).code, 0);
+  assert.equal((await check("chats", "smoke-model", "0")).code, 1);
+  assert.equal((await check("chats", "missing/model", "0")).code, 1);
+  assert.equal((await check("chats", model, "bad")).code, 1);
+  const chat = (offset) => http(f.port + offset, "/v1/chat/completions", {
+    method: "POST", token: modelKey, body: { messages: [{ role: "user", content: "hello" }] },
+  });
+  await chat(1);
+  await chat(2);
+  assert.equal((await check("chats", model, "2")).code, 1);
+  await chat(1);
+  assert.equal((await check("chats", model, "2")).code, 0);
+  assert.equal((await check("chats", model, "1")).code, 0);
+  let offFinished = false;
+  const off = check("off", model).then((result) => { offFinished = true; return result; });
+  await sleep(100);
+  assert.equal(offFinished, false);
+  await f.call(`/pods/${first.id}`, "DELETE");
+  await sleep(300);
+  assert.equal(offFinished, false);
+  await f.call(`/pods/${second.id}/action`, "POST", { action: "stop" });
+  assert.equal((await off).code, 0);
+});
+
+test("sharing a volume between our running pods is a violation, while later reuse is allowed", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0 });
+  const first = await f.volume();
+  const other = await f.volume();
+  const gpu = await f.call("/pods", "POST", f.pod({ mounts: f.mounts(first.id) }));
+  await f.running(gpu.id);
+  const separate = await f.call("/pods", "POST", f.pod({ mounts: f.mounts(other.id) }));
+  await f.running(separate.id);
+  assert.deepEqual((await f.control()).violations, []);
+  const cpu = await f.call("/pods", "POST", f.cpu({ mounts: f.mounts(first.id) }));
+  await f.running(cpu.id);
+  const violations = (await f.control()).violations;
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].kind, "shared-network-volume");
+  assert.deepEqual(violations[0].podIds, [gpu.id, cpu.id]);
+  assert.equal(violations[0].volumeId, first.id);
+  await f.call(`/pods/${cpu.id}`, "DELETE");
+  await f.call(`/pods/${gpu.id}`, "DELETE");
+  const reused = await f.call("/pods", "POST", f.pod({ mounts: f.mounts(first.id) }));
+  await f.running(reused.id);
+  assert.deepEqual((await f.control()).violations, violations);
+  const checked = await command(fake, [f.logfile, String(f.port), "--check"]);
+  assert.equal(checked.code, 1);
+  assert.match(checked.stderr, /share network volume/);
+});
+
+test("--check shuts down all four slot listeners even when it rejects orphaned GPU pods", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0 });
+  for (let offset = 1; offset <= 4; offset += 1) {
+    const pod = await f.call("/pods", "POST", f.temporary());
+    await f.running(pod.id);
+    assert.equal((await http(f.port + offset, "/health")).status, 200);
+  }
+  const checked = await command(fake, [f.logfile, String(f.port), "--check"]);
+  assert.equal(checked.code, 1);
+  assert.match(checked.stdout, /pods made: 4, still running: 4/);
+  for (let offset = 0; offset <= 4; offset += 1) {
+    await assert.rejects(http(f.port + offset, "/"));
+  }
 });
 
 test("temporary fetch and load failures keep vLLM unavailable, including for an unlisted location", async (t) => {
@@ -758,7 +966,7 @@ test("--check fails closed without a state snapshot, and detach leaves an occupi
   t.after(() => rm(directory, { recursive: true, force: true }));
   const logfile = join(directory, "empty.json");
   await writeFile(logfile, "[]");
-  const port = await freePort(true);
+  const port = await freePort(5);
   const missing = await command(fake, [logfile, String(port), "--check"]);
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /cannot read fake state/);
@@ -787,6 +995,9 @@ test("fake ssh rejects unsafe options, duplicate password options and invalid po
     sshArgs(port, ["-oChallengeResponseAuthentication=on"]),
     sshArgs(port, ["-oPreferredAuthentications=publickey,password"]),
     sshArgs(port, ["-oUserKnownHostsFile=/dev/null"]),
+    sshArgs(port, ["-p", "bad"]),
+    sshArgs(port, ["-p", "2221"]),
+    sshArgs(port, ["-p2226"]),
     sshArgs(0),
   ];
   for (const args of cases) {
@@ -795,6 +1006,41 @@ test("fake ssh rejects unsafe options, duplicate password options and invalid po
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /runpod-fake-ssh:/);
   }
+});
+
+test("fake ssh maps each separate or attached -p to that pod's model server", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0 });
+  const env = { ...process.env, RUNPOD_FAKE_REAL_SSH: "", RUNPOD_FAKE_VLLM_PORT: String(f.port + 1) };
+  for (let index = 0; index < 4; index += 1) {
+    const name = `model-${index + 1}`;
+    const pod = await f.call("/pods", "POST", f.temporary({
+      env: { CL_FETCH: "1", CL_MODEL: `repo/${name}`, CL_NAME: name, VLLM_API_KEY: modelKey },
+    }));
+    const running = await f.running(pod.id);
+    const local = await freePort();
+    const portOption = index % 2 === 0 ? ["-p", String(running.ssh.direct.port)] : [`-p${running.ssh.direct.port}`];
+    const child = spawn(process.execPath, [ssh, ...sshArgs(local, portOption)], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const closed = once(child, "close");
+    let stderr = "";
+    child.stdout.resume();
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+      await closed;
+    });
+    const result = await eventually(async () => {
+      assert.equal(child.exitCode, null, stderr);
+      return http(local, "/v1/models", { token: modelKey }).catch(() => null);
+    }, (value) => value?.status === 200);
+    assert.equal(result.data.data[0].id, name);
+  }
+  const badTarget = await command(ssh, sshArgs(await freePort(), ["-p", "2223"]), {
+    env: { ...env, RUNPOD_FAKE_VLLM_PORT: "65535" },
+  });
+  assert.equal(badTarget.code, 255);
 });
 
 test("fake ssh forwards bytes, releases sockets on stdin EOF and SIGTERM, and reports occupied ports", async (t) => {

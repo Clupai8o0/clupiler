@@ -94,6 +94,25 @@
   background: color-mix(in srgb, var(--color-content) 3.5%, transparent);
 }
 
+.runpod-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 24px;
+}
+
+.runpod-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.runpod-tabs button {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .runpod-form {
   display: flex;
   flex-direction: column;
@@ -228,7 +247,7 @@
 .runpod-surface button { font-weight: 500; }
 .runpod-surface :disabled { opacity: .5; cursor: default; }
 
-.runpod-surface .runpod-primary, .runpod-surface button[aria-pressed="true"] {
+.runpod-surface .runpod-primary, .runpod-surface button:is([aria-pressed="true"], [aria-selected="true"]) {
   background: var(--color-content);
   color: var(--color-background-base);
   font-weight: 600;
@@ -352,7 +371,7 @@
 @media (hover: hover) and (pointer: fine) {
   .runpod-strip button:hover { background: color-mix(in srgb, var(--color-content) 5%, transparent); color: var(--color-content); }
   .runpod-surface :is(button, select, input):enabled:hover { background-color: var(--color-selection-emphasis); }
-  .runpod-surface :is(.runpod-primary, [aria-pressed="true"]):enabled:hover {
+  .runpod-surface :is(.runpod-primary, [aria-pressed="true"], [aria-selected="true"]):enabled:hover {
     background-color: var(--color-content);
     opacity: .87;
   }

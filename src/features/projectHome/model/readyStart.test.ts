@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MAX_MODELS, saveCatalog } from "../../sessions/model/catalogCache";
-import { hydrateCachedCatalogs, resetHarnessModelOverlays, resolveModel, setHarnessModels } from "../../sessions/model/models";
+import { findModel, hydrateCachedCatalogs, resetHarnessModelOverlays, resolveModel, saveLastUsedModel, setHarnessModels } from "../../sessions/model/models";
 import { createMono, removeMonoProject } from "../../monos/model/mono";
 import { setProjectFullAccess, setProjectProviderHidden } from "../../sessions/model/projectProviders";
 import { __resetReadyCache, addReadyItem, markReadyStarted, readyItems } from "./readyList";
@@ -92,7 +92,7 @@ it("loads the exact restored OpenCode model beyond the cached prefix or refuses 
   addReadyItem({ ...item, launch: { ...item.launch, harness: "opencode", model } });
   __resetReadyCache();
   const [restored] = readyItems(item.project);
-  expect(resolveModel("opencode", model).id).not.toBe(model);
+  expect(findModel(model)).toBeUndefined();
   await expect(checkedReadyLaunch(restored, "/link")).rejects.toThrow(/model/i);
   refresh.mockImplementationOnce(async () => {
     await Promise.resolve();
@@ -230,6 +230,13 @@ it("starts a bug report on today's default when the model it was saved with is g
   expect(launch.modelSettings).not.toEqual({ effort: "x" });
   // Also when the last chat used the rented model itself.
   localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "opencode:clupiler-runpod/Qwen" }));
+  // Then it takes another model the user picked, and never just the first listed one.
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick an opencode model/i);
+  // One the app filled in is no pick.
+  saveLastUsedModel("opencode", "opencode:example/current", false);
+  await expect(checkedReadyLaunch(bug)).rejects.toThrow(/pick an opencode model/i);
+  saveLastUsedModel("opencode", "opencode:example/current");
+  localStorage.setItem("monocode.newChatModel", "default");
   await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ model: "opencode:example/current" });
   // A provider that is gone altogether is no dead end either.
   available.mockImplementation((id: string) => id !== "opencode");
@@ -239,4 +246,22 @@ it("starts a bug report on today's default when the model it was saved with is g
   available.mockReturnValue(true);
   const suggested = { ...bug, reason: "suggested" as const, launch: { ...bug.launch, sessionPatch: { startedBy: "lead" } } };
   await expect(checkedReadyLaunch(suggested, "/link")).rejects.toThrow(/model is unavailable/i);
+});
+
+it("starts an OpenCode bug report only on a model the user picked", async () => {
+  setHarnessModels("opencode", ["paid/first", "mine/picked"].map((name) => (
+    { harness: "opencode" as const, id: `opencode:${name}`, name }
+  )));
+  localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "" }));
+  const bug = (model: string): ReadyItem => ({
+    ...item, reason: "bug", from: "gone", fromProject: "decomp",
+    launch: { ...item.launch, harness: "opencode", model, sessionPatch: { title: "Work" } },
+  });
+  for (const model of ["opencode:paid/first", ""]) {
+    await expect(checkedReadyLaunch(bug(model))).rejects.toThrow(/pick an opencode model/i);
+  }
+  saveLastUsedModel("opencode", "opencode:mine/picked");
+  for (const model of ["opencode:paid/first", "", "opencode:mine/picked"]) {
+    await expect(checkedReadyLaunch(bug(model))).resolves.toMatchObject({ model: "opencode:mine/picked" });
+  }
 });

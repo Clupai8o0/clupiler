@@ -29,16 +29,15 @@ function ComfyUI({ url }: { url: string | null }) {
   );
 }
 
-function Readings({ run, menuProblem, localUrl }: Pick<Props, "run" | "menuProblem" | "localUrl">) {
+function Readings({ run, menuProblem }: Pick<Props, "run" | "menuProblem">) {
   const { live } = run;
   const image = run.quote.setup.kind === "image";
   return (
     <div className="space-y-2">
       {image ? (
-        <ComfyUI url={localUrl} />
+        <ComfyUI url={run.localUrl} />
       ) : (
         <>
-          <p className="font-semibold">{run.quote.setup.model}</p>
           {menuProblem ? (
             <p className="runpod-warning">Couldn't add the model to OpenCode. {menuProblem}</p>
           ) : (
@@ -111,15 +110,13 @@ type Props = {
   run: RunpodRun;
   now: number;
   spent: number;
-  selfStopProven: boolean;
   /** Runpod can't be read right now, so what is on there is not certain. */
   unsure: boolean;
   menuProblem: string | null;
-  localUrl: string | null;
 };
 
-export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem, localUrl }: Props) {
-  const { quote, id } = run;
+export function LiveRun({ run, now, spent, unsure, menuProblem }: Props) {
+  const { quote, id, selfStopProven } = run;
   const [adding, setAdding] = useState(false);
   const [alternative, setAlternative] = useState<number>();
   const [stopSent, setStopSent] = useState(false);
@@ -161,11 +158,12 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem, 
     );
   }
 
-  const phase = stop.pending || stopSent ? "stopping" : run.phase;
+  const phase = stop.pending || stopSent || run.stopWanted ? "stopping" : run.phase;
   const stopping = phase === "stopping";
   return (
-    <section className="runpod-card" data-runpod-phase={phase}>
+    <section className="runpod-card" data-runpod-run={id} data-runpod-phase={phase}>
       <header className="space-y-2">
+        <p className="font-semibold">{quote.setup.model}</p>
         <RunProgress run={phase === run.phase ? run : { ...run, phase }} now={now} />
         {run.note && <p className="runpod-muted">{run.note}</p>}
       </header>
@@ -186,7 +184,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem, 
         )}
       </div>
 
-      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} localUrl={localUrl} />}
+      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} />}
       {phase === "noStock" && (
         <div className="space-y-2">
           {!selfStopProven && (
@@ -222,7 +220,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem, 
         <button type="button" className="runpod-primary" data-runpod-stop="" disabled={stopping}
           onClick={() => turnOff()}>Stop now</button>
         {!stopping && phase !== "queued" && phase !== "noStock" && !adding && (
-          <button onClick={() => setAdding(true)}>Add time</button>
+          <button type="button" data-runpod-add-time="" onClick={() => setAdding(true)}>Add time</button>
         )}
       </div>
       {!stopping && adding && <AddTime key={run.limitUsd} run={run} close={() => setAdding(false)} />}

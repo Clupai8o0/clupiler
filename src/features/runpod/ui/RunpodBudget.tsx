@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { runpodClearBudget, runpodSetBudget, type RunpodBudgetView } from "../model/runpodApi";
+import { runpodClearBudget, runpodSetBudget, runpodTogether, type RunpodBudgetView, type RunpodSnapshot } from "../model/runpodApi";
 import { money, percent, useRunpodAction, validLimit } from "../model/runpodView";
 
 export function RunpodBudget({ budget }: { budget: RunpodBudgetView | null }) {
@@ -54,6 +54,44 @@ export function RunpodBudget({ budget }: { budget: RunpodBudgetView | null }) {
         </>
       )}
       {error && <p className="runpod-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export function TogetherLimit({ together }: Pick<RunpodSnapshot, "together">) {
+  const [amount, setAmount] = useState<string>();
+  const { pending, error, perform } = useRunpodAction();
+  const dollars = Number(amount);
+  const valid = validLimit(dollars, 0.5);
+  return (
+    <section className="space-y-2" data-runpod-together="" aria-label="All GPUs together">
+      <div className="runpod-actions justify-between">
+        <h2 className="font-semibold">All GPUs together: {money(together.usedUsd)} of {money(together.limitUsd)}</h2>
+        {amount === undefined && (
+          <button type="button" data-runpod-together-change="" aria-label="Change limit for all GPUs"
+            onClick={() => setAmount(String(together.limitUsd))}>Change</button>
+        )}
+      </div>
+      {amount !== undefined && (
+        <>
+          <p className="runpod-muted">Each run counts at its full limit. Lowering this leaves running GPUs on.</p>
+          <div className="runpod-actions">
+            <label className="runpod-amount">
+              Limit ($)
+              <input type="number" data-runpod-together-amount="" value={amount} min={0.5} max={500} step="0.01"
+                disabled={pending} aria-invalid={!valid} onChange={(event) => setAmount(event.target.value)} />
+            </label>
+            <button type="button" data-runpod-together-set="" className="runpod-primary" disabled={pending || !valid}
+              onClick={() => perform(async () => {
+                await runpodTogether(dollars);
+                setAmount(undefined);
+              })}>Set limit</button>
+            <button type="button" disabled={pending} onClick={() => setAmount(undefined)}>Cancel</button>
+          </div>
+          {!valid && <p className="runpod-error">Enter $0.50 to $500 in dollars and cents.</p>}
+          {error && <p role="alert" className="runpod-error">{error}</p>}
+        </>
+      )}
     </section>
   );
 }

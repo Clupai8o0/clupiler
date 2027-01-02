@@ -227,7 +227,7 @@ fn ready(run: &Run) -> bool {
 fn ready_model(service: &Service, id: &str) -> Result<&'static Model, String> {
     let store = service.shared.get();
     let run = store
-        .run
+        .runs
         .iter()
         .find(|r| r.id == id && ready(r))
         .ok_or(NOT_READY)?;

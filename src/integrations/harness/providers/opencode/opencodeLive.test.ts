@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newSession, type RuntimeMode } from "../../../../features/sessions/model/session";
+import { runpodChatUse } from "../../../../features/runpod/model/runpodApi";
 import { applyHarnessEvent } from "../../core/apply";
+
+vi.mock("../../../../features/runpod/model/runpodApi", () => ({ runpodChatUse: vi.fn(async () => {}) }));
 
 let onStdout: ((line: string) => void) | undefined;
 let onChildExit: ((code: number | null) => void) | undefined;
@@ -224,6 +227,26 @@ beforeEach(() => {
 afterEach(async () => {
   await stopOpenCodeSession("opencode-live");
   __openCodeTestReset();
+});
+
+it("keeps only the rented model that received the turn active", async () => {
+  const provider = "clupiler-runpod-org-writer-0123";
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => key === "monocode.runpod.opencode:" + provider ? "run-writer" : null,
+  });
+  try {
+    const accepted = vi.fn();
+    const done = sendOpenCodeTurn({
+      sessionId: "opencode-live", cwd: "/repo", model: `opencode:${provider}/Writer`,
+      runtimeMode: "supervised", text: "hello", attachments: [], onAccepted: accepted, onEvent: () => {},
+    });
+    await waitFor(() => accepted.mock.calls.length === 1, "turn acceptance");
+    idle();
+    await done;
+    expect(runpodChatUse).toHaveBeenCalledExactlyOnceWith("run-writer");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("reports when OpenCode accepts a turn", async () => {

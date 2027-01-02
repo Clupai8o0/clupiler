@@ -3,6 +3,8 @@
 // node tests/smoke/runpod-control.mjs <port> pods <made> <running>        fail unless this many of our pods were made and run now
 // node tests/smoke/runpod-control.mjs <port> settled <made>               wait until this many were made and none runs
 // node tests/smoke/runpod-control.mjs <port> gpu <id> <count>             check the GPU pod that actually started
+// node tests/smoke/runpod-control.mjs <port> chats <model> <n>           check one pod's answered chats (HF repo)
+// node tests/smoke/runpod-control.mjs <port> on|off <model>              wait for a model's GPU pod to run or stop
 // node tests/smoke/runpod-control.mjs <port> no-volumes                   fail if a network volume was ever made
 // node tests/smoke/runpod-control.mjs <port> system-ends <text>           fail unless the last chat's one system message ended so
 // node tests/smoke/runpod-control.mjs <port> only-runpod <log>            fail if OpenCode's log shows another provider was asked
@@ -23,6 +25,11 @@ async function ours() {
     gpu: active.find((pod) => pod.status === "RUNNING" && pod.gpu)?.gpu,
     volumesMade: state.volumes.length + state.deletedVolumes.length,
   };
+}
+
+async function modelPods(model) {
+  const state = await (await fetch(at)).json();
+  return state.pods.filter((pod) => pod.id !== "someone-elses-pod" && pod.gpu && pod.env.CL_MODEL === model);
 }
 
 if (what === "set") {
@@ -58,6 +65,32 @@ if (what === "set") {
   if (!gpu || gpu.id !== rest[0] || gpu.count !== Number(rest[1])) {
     throw new Error(`Expected ${rest[1]} x ${rest[0]}, saw ${gpu ? JSON.stringify(gpu) : "no running GPU"}`);
   }
+} else if (what === "chats") {
+  const [model, count] = rest;
+  const minimum = Number(count);
+  if (!model || !Number.isInteger(minimum) || minimum < 0) {
+    throw new Error("Expected chats <HF repo> <nonnegative count>");
+  }
+  const pods = await modelPods(model);
+  if (!pods.some((pod) => pod.chatCalls >= minimum)) {
+    throw new Error(`Expected a pod for ${model} to answer at least ${count} chats, saw ${JSON.stringify(pods.map((pod) => ({ id: pod.id, chatCalls: pod.chatCalls })))}`);
+  }
+} else if (what === "on" || what === "off") {
+  const [model] = rest;
+  if (!model) {
+    throw new Error(`Expected ${what} <HF repo>`);
+  }
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const running = (await modelPods(model)).some((pod) => pod.status === "RUNNING");
+    if (running === (what === "on")) {
+      break;
+    }
+    if (Date.now() >= until) {
+      throw new Error(`Expected ${model} to be ${what} within 20 seconds`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
 } else if (what === "no-volumes") {
   const { volumesMade } = await ours();
   if (volumesMade !== 0) {
@@ -70,7 +103,7 @@ if (what === "set") {
   }
 } else if (what === "only-runpod") {
   const asked = [...readFileSync(rest[0], "utf8").matchAll(/message=stream providerID=(\S+) modelID=(\S+)/g)];
-  const others = asked.filter(([, provider]) => provider !== "clupiler-runpod").map(([, ...model]) => model.join("/"));
+  const others = asked.filter(([, provider]) => !provider.startsWith("clupiler-runpod")).map(([, ...model]) => model.join("/"));
   if (asked.length === 0 || others.length > 0) {
     throw new Error(`Expected only the rented model to be asked, saw ${asked.length} requests, others: ${others.join(", ")}`);
   }
@@ -86,5 +119,5 @@ if (what === "set") {
     throw new Error(`Expected ${count} pictures of ${width}x${height} in ${dir}, saw ${JSON.stringify({ files, sizes })}`);
   }
 } else {
-  throw new Error("Expected set, pods, settled, gpu, no-volumes, system-ends, only-runpod or pictures");
+  throw new Error("Expected set, pods, settled, gpu, chats, on, off, no-volumes, system-ends, only-runpod or pictures");
 }

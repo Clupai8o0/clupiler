@@ -91,9 +91,9 @@ pub fn port_free(port: u16) -> bool {
 }
 
 /// A port nobody uses now. It is saved, so the model keeps one address.
-pub fn choose_port() -> Result<u16, String> {
+pub fn choose_port(reserved: &[u16]) -> Result<u16, String> {
     (43_117..43_217)
-        .find(|port| port_free(*port))
+        .find(|port| !reserved.contains(port) && port_free(*port))
         .ok_or_else(|| "No free local port for the model".to_string())
 }
 

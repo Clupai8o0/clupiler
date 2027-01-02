@@ -1,7 +1,6 @@
 import { homeDir } from "../../../../platform/tauri/fs";
 import {
-  clearHarnessModels,
-  modelsFor,
+  dropHarnessModels,
   setHarnessModels,
   type AgentModel,
   type ModelSetting,
@@ -76,14 +75,16 @@ export async function reloadOpenCodeCatalog(): Promise<void> {
   await refreshOpenCodeCatalog();
 }
 
-/** Take a provider's models out at once, ahead of the next look. */
-export function dropOpenCodeProviderModels(providerId: string): void {
-  const left = modelsFor("opencode").filter((model) => model.provider?.id !== providerId);
-  if (left.length > 0) {
-    setHarnessModels("opencode", left);
-  } else {
-    clearHarnessModels("opencode");
+/** Take a provider's models out at once, and keep them out if a look that
+ * started earlier brings them back. */
+export async function dropOpenCodeProviderModels(providerId: string): Promise<void> {
+  const drop = () => dropHarnessModels("opencode", (model) => model.provider?.id === providerId);
+  drop();
+  if (inflight) {
+    await inflight;
+    drop();
   }
+  await refreshOpenCodeCatalog();
 }
 
 export async function discoverOpenCodeModels(

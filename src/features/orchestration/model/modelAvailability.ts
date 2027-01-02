@@ -75,7 +75,7 @@ export function windowPickForRole(
     role,
     global,
     project,
-    defaultModelRoleTable(availability.installed),
+    defaultModelRoleTable(availability.installed, cwd),
   );
   return pickForRole(list, availability, options);
 }
@@ -93,7 +93,7 @@ export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: bo
       }))
       .filter(({ models }) => models.length > 0);
     const { global, project } = operatorModelRoles(policy, cwd);
-    const list = effectiveRoleList(role, global, project, defaultModelRoleTable(installed));
+    const list = effectiveRoleList(role, global, project, defaultModelRoleTable(installed, cwd));
     const result = pickForRole(list, { ...availability, installed });
     const { pick } = result;
     const note = rolePickNote(result);

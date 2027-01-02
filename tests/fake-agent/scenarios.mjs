@@ -519,7 +519,8 @@ async function playApp(scenario, driver) {
   // %run% in the JSON is the rented GPU that is on, as a real agent reads it first.
   if (json.includes("%run%")) {
     const status = parseJson((await run("runpod.status", "{}")).stdout);
-    json = json.replaceAll("%run%", (status?.result ?? status)?.run ?? "");
+    const on = (status?.result ?? status)?.runs ?? [];
+    json = json.replaceAll("%run%", on.at(-1)?.id ?? "");
   }
   // repeat=N runs the action N times in one turn; %n% in the JSON is 1..N.
   const times = Math.max(1, Math.min(10, Number(scenario.repeat ?? 1) || 1));

@@ -249,6 +249,9 @@ pub struct PodRecord {
     /// Turned up after it was given up on: only counted and removed, never used.
     #[serde(default)]
     pub late: bool,
+    /// Runpod said it is gone. `ended_at` alone can also be a guess.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -295,6 +298,14 @@ pub struct BudgetView {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct Together {
+    pub limit_usd: f64,
+    pub used_usd: f64,
+    pub left_usd: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Ask {
     pub id: String,
     pub chat: String,
@@ -326,6 +337,19 @@ pub struct ExtendAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
+    #[serde(default)]
+    pub local_port: Option<u16>,
+    /// Filled in for a snapshot only.
+    #[serde(default, skip_deserializing)]
+    pub local_url: Option<String>,
+    #[serde(default)]
+    pub self_stop_proven: bool,
+    /// A grant for a raise alone doesn't allow the agent to add time for free.
+    #[serde(default)]
+    pub started_by_budget: bool,
+    /// A live run from the single-run app still uses its original Keychain slot.
+    #[serde(default)]
+    pub legacy_model_key: bool,
     #[serde(default)]
     pub chat: Option<String>,
     /// The part of the limit granted by the agent budget.
@@ -388,9 +412,22 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn model_key_name(&self) -> String {
+        if self.legacy_model_key {
+            super::store::MODEL_KEY.into()
+        } else {
+            super::store::model_key(&self.id)
+        }
+    }
+
     pub fn new(id: String, quote: Quote, now: i64) -> Self {
         let mut run = Self {
             id,
+            local_port: None,
+            local_url: None,
+            self_stop_proven: false,
+            started_by_budget: false,
+            legacy_model_key: false,
             chat: quote.chat.clone(),
             agent_usd: 0.0,
             budget_id: None,
@@ -489,8 +526,8 @@ pub struct UnknownPod {
     pub cost_hour: f64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     /// Goes up with every snapshot, so a late one is never shown over a newer one.
     pub rev: u64,
@@ -499,7 +536,8 @@ pub struct Snapshot {
     pub quotes: Vec<Quote>,
     pub asks: Vec<Ask>,
     pub budget: Option<BudgetView>,
-    pub run: Option<Run>,
+    pub together: Together,
+    pub runs: Vec<Run>,
     /// Newest first, at most 20.
     pub past: Vec<Run>,
     pub setups: Vec<Setup>,
@@ -510,6 +548,5 @@ pub struct Snapshot {
     pub self_stop_proven: bool,
     /// Runpod could not be reached or refused the key.
     pub problem: Option<String>,
-    pub local_url: Option<String>,
     pub now: i64,
 }
