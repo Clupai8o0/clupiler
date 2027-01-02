@@ -1599,6 +1599,15 @@ fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
 
 #[test]
 fn a_gpu_from_the_queue_that_vanished_is_not_followed_by_another() {
+    vanished(false);
+}
+
+#[test]
+fn a_place_in_the_queue_that_vanished_is_not_followed_by_another() {
+    vanished(true);
+}
+
+fn vanished(place_too: bool) {
     let mut stage = Stage::cards();
     stage.budget(40.0);
     stage.start("one", Some("one"), 50.0).unwrap();
@@ -1606,6 +1615,9 @@ fn a_gpu_from_the_queue_that_vanished_is_not_followed_by_another() {
     let granted = stage.run().agent_usd;
     deliver(&stage);
     stage.fake.play().pods.clear();
+    if place_too {
+        stage.fake.play().queue.clear();
+    }
     let asked = stage.fake.play().asked.len();
     stage.until(Phase::Failed);
     assert_eq!(stage.fake.play().asked.len(), asked);
@@ -2924,11 +2936,7 @@ fn a_known_place_that_can_not_be_read_yet_is_waited_for() {
     assert_eq!(stage.engine.problem, None);
     // Gone for good.
     stage.fake.play().queue.clear();
-    for _ in 0..5 {
-        stage.fake.pass(30);
-        stage.step();
-    }
-    assert_eq!(stage.run().phase, Phase::NoStock);
+    stage.until(Phase::Failed);
 }
 
 #[test]

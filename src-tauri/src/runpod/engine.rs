@@ -1327,7 +1327,8 @@ impl<W: World> Engine<W> {
                 }
                 // The list may be behind: looked for a while longer, so it can't stay on unseen.
                 self.watch_for(run, &name, self.world.now() + UNANSWERED)?;
-                return self.leave_queue(run, "The wait in the queue ended".into());
+                // A GPU may have come and gone unseen, so this run does not rent another one.
+                return Err(Halt::Fail("Runpod lost the place in the queue".into()));
             }
             let waited = self.world.now() - run.queue_asked.unwrap_or(run.since);
             if waited > SETTLE && run.note.is_none() {
