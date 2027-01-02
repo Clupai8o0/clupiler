@@ -14,8 +14,7 @@ vi.mock("../model/runpodApi", () => ({
   runpodDropQuote: vi.fn(), runpodQueue: vi.fn(), runpodRetryGpu: vi.fn(),
 }));
 vi.mock("../model/runpodNotices", () => ({ tellRunpodChat: vi.fn(async () => {}) }));
-vi.mock("../model/runpodStore", async (original) => ({
-  runpodTrouble: (await original<typeof import("../model/runpodStore")>()).runpodTrouble,
+vi.mock("../model/runpodStore", () => ({
   runpodView: vi.fn(), startRunpod: vi.fn(), refreshRunpod: vi.fn(), subscribeRunpod: vi.fn(),
 }));
 vi.mock("../../power/model/powerTimers", () => ({

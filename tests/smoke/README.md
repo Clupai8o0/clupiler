@@ -44,13 +44,15 @@ When a known failure passes, the suite fails until you remove it from `known`.
 | `type` | Fill input/textarea/contenteditable |
 | `paste` | Paste plain `text` (optional non-negative `repeat`) into `selector` or the first textarea; append when no handler prevents default |
 | `press` | Dispatch key events |
+| `pressure` | `{"do":"pressure","memoryPercent":95}` fakes a 16 GB Mac. Pressure is normal below 80%, warning from 80% and critical from 90%. CPU, swap and idle counts are zero. Use `{"do":"pressure","off":true}` to resume live readings. Both work inside `measure`. |
 | `windowHide` / `windowShow` | Hide or show the main window while the script continues. Both work as `measure` actions |
 | `snapshot` | Save PNG via `smoke_snapshot` |
 | `wait` | Sleep `ms` |
 | `mark` | Record ms since app launch |
 | `measure` | Time from a nested action until the screen or message matches |
 | `lag` | Sample main-thread stall over `ms` (`<name>.p95` / `<name>.max`) |
-| `rss` | Record resident memory |
+| `rss` | Record the app's resident memory |
+| `processMemory` | `{"do":"processMemory","name":"busy"}` saves `pids`, `appBytes` and `psBytes` under `result.json` → `processMemory.busy[sessionId]`. Compare the two byte totals for the same agent and its children. The step fails if a process changes between readings. |
 | `quit` | Write `result.json` and exit |
 
 Waiting steps (`waitFor`, `expect`, `expectNot`, `measure`) target `"text"` (optional `"in"` selector), `"selector"`, or `"message": "..."` (matches `window.postMessage` string or `JSON.stringify` data; `measure` only counts messages after its action starts).

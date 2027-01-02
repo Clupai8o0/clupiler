@@ -1,3 +1,5 @@
+import { interruptedStart } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { TurnNotReadyError } from "../../core/types";
 import { habitAppRead } from "../../core/habitAppRead";
 import { dangerGuarded } from "../../core/dangerGuard";
@@ -445,6 +447,12 @@ export async function cancelClaudeTurn(
     report(error, "claude.control");
     throw error;
   });
+}
+
+/** The app starts a new message. A Stop kept for one the app dropped by itself would
+ * stop this one. A message already on its way here still meets its Stop. */
+export function forgetClaudeEarlyStop(sessionId: string): void {
+  if (!turnTails.has(sessionId)) cancelledThreads.delete(sessionId);
 }
 
 export async function stopClaudeSession(sessionId: string): Promise<void> {
@@ -911,6 +919,13 @@ async function startClaudeProcess(
   try {
     await launchChild(input, path, live, resumeId);
   } catch (error) {
+    if (interruptedStart(input, error)) {
+      live.muteUpdates = true;
+      if (liveByThread.get(sessionId) === live) {
+        liveByThread.delete(sessionId);
+      }
+      return live;
+    }
     if (live.cancelled || live.muteUpdates) return live;
     const missing = live.pendingResume?.missing;
     const timedOut = error instanceof ClaudeControlTimeout;
@@ -967,6 +982,11 @@ function restartKilledChild(
         await launchChild(input, path, live, live.claudeSessionId);
       } catch (error) {
         if (live.cancelled || live.muteUpdates) return;
+        if (error instanceof StartCancelled) {
+          liveByThread.delete(sessionId);
+          finishActiveTurn(live, { status: "interrupted" });
+          return;
+        }
         if (
           error instanceof ClaudeExit &&
           restartKilledChild(input, path, live, error)
@@ -1123,7 +1143,9 @@ async function launchChild(
       live.alive = false;
       live.control.close();
       unwatchChild(sessionId);
-      await killChild(sessionId).catch((reason) => report(reason, "claude.stop"));
+      if (!(error instanceof StartCancelled)) {
+        await killChild(sessionId).catch((reason) => report(reason, "claude.stop"));
+      }
     }
     throw exit ?? error;
   } finally {

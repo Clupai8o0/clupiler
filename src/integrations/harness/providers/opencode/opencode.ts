@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { runpodChatUse } from "../../../../features/runpod/model/runpodApi";
 import { rentedRun } from "../../../../features/runpod/model/runpodEntries";
 import { habitAppRead } from "../../core/habitAppRead";
@@ -18,7 +19,6 @@ import {
   killChild,
   openCodeStamp,
   resolveOpenCodeBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -218,7 +218,7 @@ async function startLive(
     await start.earlier;
     await closingDone(input.sessionId);
     if (start.stopped) return null;
-    return await ensureLive(input, start);
+    return await startForTurn(input, ensureLive(input, start));
   } finally {
     start.settle();
   }
@@ -442,6 +442,7 @@ export function respondOpenCodeQuestion(
 }
 
 export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
+  cancelWaitingStart(sessionId);
   stopStarts(sessionId);
   const live = liveByThread.get(sessionId);
   if (!live) return;
@@ -467,6 +468,9 @@ export async function cancelOpenCodeTurn(sessionId: string): Promise<void> {
 
 export async function stopOpenCodeSession(sessionId: string): Promise<void> {
   stopStarts(sessionId);
+  if (cancelWaitingStart(sessionId) && !liveByThread.has(sessionId)) {
+    return;
+  }
   await closeOpenCodeSession(sessionId);
 }
 
@@ -666,7 +670,8 @@ async function ensureLive(
 
     const port = await freeHarnessPort();
     if (stopped()) return stopStart();
-    await spawnChild(
+    await spawnForTurn(
+      input,
       input.sessionId,
       path,
       ["serve", `--hostname=127.0.0.1`, `--port=${port}`],

@@ -33,6 +33,7 @@ vi.mock("../../core/child", () => ({
 const {
   cancelGrokTurn,
   compactGrokContext,
+  forgetGrokEarlyStop,
   sendGrokTurn,
   respondGrokApproval,
   stopGrokSession,
@@ -337,50 +338,80 @@ describe("grok live turn sequence", () => {
     await stopGrokSession("t6");
   });
 
-  it("sends no prompt when Stop and the kill land while Grok is still starting", async () => {
-    const base = {
-      sessionId: "t7",
+  function send(sessionId: string, text: string) {
+    return sendGrokTurn({
+      sessionId,
       cwd: "/repo",
       model: "grok:grok-4.6",
-      runtimeMode: "supervised" as const,
+      runtimeMode: "supervised",
+      text,
       attachments: [],
       onEvent: () => undefined,
-    };
+    });
+  }
+
+  async function finishTurn(turn: Promise<void>) {
     let settled = false;
-    const turn = sendGrokTurn({ ...base, text: "stopped before it began" })
-      .catch(() => undefined)
-      .finally(() => {
-        settled = true;
-      });
-    // Stop on the runtime: the interrupt, then the kill, with no session yet.
-    await cancelGrokTurn("t7");
-    await stopGrokSession("t7");
-    // Answer whatever part of the start-up still goes on.
+    const done = turn.finally(() => {
+      settled = true;
+    });
     const answered = new Set<string>();
     const answers: Record<string, unknown> = {
       initialize: initResult,
       authenticate: {},
       "session/new": { sessionId: "S1", models: { currentModelId: "grok-4.6" } },
       "session/set_mode": {},
-      // Answered only so a wrongly sent prompt fails the check below, not a timeout.
+      // Reply even to an unexpected prompt so the test can check what was sent.
       "session/prompt": { stopReason: "end_turn" },
     };
-    for (let i = 0; i < 200 && !settled; i++) {
+    const replies = waitFor(() => {
       for (const m of parse()) {
         if (m.method in answers && !answered.has(m.method)) {
           answered.add(m.method);
           reply(m.id, answers[m.method]);
         }
       }
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    await turn;
-    expect(settled).toBe(true);
+      return settled;
+    }, "turn to finish");
+    await Promise.all([done, replies]);
+  }
+
+  it("skips a turn that Stop reached while the app was still preparing it", async () => {
+    await cancelGrokTurn("early-stop");
+    await finishTurn(send("early-stop", "cancel me"));
+    expect(parse().some((m) => m.method === "session/prompt")).toBe(false);
+    await stopGrokSession("early-stop");
+  });
+
+  it("forgets an early Stop once the app starts the next message", async () => {
+    await cancelGrokTurn("early-next");
+    forgetGrokEarlyStop("early-next");
+    await finishTurn(send("early-next", "next"));
+    expect(parse().some((m) => m.method === "session/prompt")).toBe(true);
+    await stopGrokSession("early-next");
+  });
+
+  it("keeps an early Stop for a message that is already on its way", async () => {
+    const turn = send("early-start", "cancel me");
+    await waitFor(() => parse().some((m) => m.method === "initialize"), "initialize");
+    await cancelGrokTurn("early-start");
+    forgetGrokEarlyStop("early-start");
+    await finishTurn(turn);
+    expect(parse().some((m) => m.method === "session/prompt")).toBe(false);
+    await stopGrokSession("early-start");
+  });
+
+  it("sends no prompt when Stop and the kill land while Grok is still starting", async () => {
+    const turn = send("t7", "stopped before it began").catch(() => undefined);
+    // Stop on the runtime: the interrupt, then the kill, with no session yet.
+    await cancelGrokTurn("t7");
+    await stopGrokSession("t7");
+    await finishTurn(turn);
     expect(parse().some((m) => m.method === "session/prompt")).toBe(false);
 
     // The stop is spent: the next message starts as usual, with no stop in between.
     sent.length = 0;
-    const next = sendGrokTurn({ ...base, text: "after the stop" });
+    const next = send("t7", "after the stop");
     await handshake();
     await waitFor(
       () => parse().some((m) => m.method === "session/prompt"),

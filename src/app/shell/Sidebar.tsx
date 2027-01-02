@@ -196,6 +196,10 @@ import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotification
 import { RailAction, RailSearch } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { WaitingMark } from "../../features/sessions/ui/WaitingMark";
+import { useAsleep } from "../../features/machineHealth/hooks/useAsleep";
+import { useSleepMenu } from "../../features/machineHealth/hooks/useSleepMenu";
+import type { SleepChatDeps } from "../../features/machineHealth/model/sleepChat";
+import { AsleepMark } from "../../features/machineHealth/ui/AsleepMark";
 import {
   DevModeSlot,
   IconButton,
@@ -346,6 +350,7 @@ type Props = {
     edge: PaneEdge,
   ) => void;
   onRenameSession?: (sessionId: string, title: string) => void;
+  sleep?: SleepChatDeps;
   onArchiveSession?: (sessionId: string, archived: boolean) => void;
   onArchiveSessions?: (
     sessionIds: readonly string[],
@@ -474,6 +479,7 @@ function SidebarComponent({
   onPrefetchSession: onPrefetchLocalSession,
   onPlaceSessionOnPane: onPlaceLocalSessionOnPane,
   onRenameSession: onRenameLocalSession,
+  sleep,
   onArchiveSession: onArchiveLocalSession,
   onArchiveSessions: onArchiveLocalSessions,
   onPinSession: onPinLocalSession,
@@ -1556,6 +1562,10 @@ function SidebarComponent({
     return session ? [session] : [];
   });
   const multipleMenuSessions = menuSessionIds.length > 1;
+  const sleepMenu = useSleepMenu(
+    multipleMenuSessions ? undefined : sessionMenu?.sessionId,
+    sleep,
+  );
   const menuReminderTimes = [
     ...new Set(
       reminders
@@ -1684,6 +1694,7 @@ function SidebarComponent({
           },
         ]
       : []),
+    ...(sleepMenu ? [sleepMenu.item] : []),
     ...(onArchiveSession ||
     onArchiveSessions ||
     onDeleteSession ||
@@ -1756,6 +1767,10 @@ function SidebarComponent({
     const archived = allMenuSessionsArchived;
     const pinned = allMenuSessionsPinned;
     closeSessionMenu();
+    if (id === "sleep") {
+      sleepMenu?.pick();
+      return;
+    }
     if (id === "reminder:cancel") {
       onCancelReminders?.(sessionIds);
       return;
@@ -5168,6 +5183,7 @@ export const SessionCard = memo(function SessionCard({
     session.updatedAt,
     closeBadge && !live && !needsKind && !draft,
   );
+  const asleep = useAsleep(session.id);
   const statusClass = needsLook
     ? needsLook.className
     : busy
@@ -5181,6 +5197,7 @@ export const SessionCard = memo(function SessionCard({
     <span
       className={`flex shrink-0 items-center gap-1 text-[11px] tabular-nums ${statusClass}`}
     >
+      {asleep ? <AsleepMark /> : null}
       {needsLook ? (
         <>
           <needsLook.Icon
@@ -5543,6 +5560,7 @@ export const SessionCard = memo(function SessionCard({
                   }`}
                 />
                 <span className="flex shrink-0 items-center gap-1">
+                  {asleep ? <AsleepMark /> : null}
                   {linkedUpdateDot}
                   {workItemBadge}
                   {modeBadge}

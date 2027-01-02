@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launch, type Provider } from "./fakeAgent.testkit";
+import { launch, residentMb, type Provider } from "./fakeAgent.testkit";
 import {
   askUserQuestionAllowInput,
   assistantToolUses,
@@ -74,6 +74,67 @@ it("Codex late emits text for the completed turn after its terminal frame", asyn
   const late = await a.wait(() => a.frames.find((f) => f.params?.delta === "OLD TURN LATE TEXT"));
   expect(late.params.turnId).toBe(start!.result.turn.id);
   expect(a.frames.indexOf(late)).toBeGreaterThan(a.frames.findIndex((f) => f.method === "turn/completed"));
+});
+
+describe("memory scenario", () => {
+  it("parses the size, optional growth and default hold time", async () => {
+    const { scenarioFor } = await import("./scenarios.mjs");
+    expect(scenarioFor("[[fake:memory mb=4096]]")).toMatchObject({
+      name: "memory", mb: 4096, secs: 30,
+    });
+    expect(scenarioFor("[[fake:memory mb=0.5 grow=4096 secs=60]]")).toMatchObject({
+      mb: 0.5, grow: 4096, secs: 60,
+    });
+    expect(scenarioFor("Do not call tools. [[fake:memory mb=64]]").name).toBe("reply");
+  });
+
+  it("ignores invalid memory tokens quoted in naming prompts", async () => {
+    const { scenarioFor } = await import("./scenarios.mjs");
+    expect(scenarioFor("Do not call tools. [[fake:memory mb=0]]").name).toBe("reply");
+  });
+
+  it("refuses missing size and invalid size or growth", async () => {
+    const { scenarioFor } = await import("./scenarios.mjs");
+    expect(() => scenarioFor("[[fake:memory]]")).toThrow(/mb/);
+    for (const value of ["", "0", "-1", "NaN", "Infinity", "4096.1"]) {
+      expect(() => scenarioFor(`[[fake:memory mb=${value}]]`)).toThrow(/mb/);
+      expect(() => scenarioFor(`[[fake:memory mb=1 grow=${value}]]`)).toThrow(/grow/);
+    }
+  });
+
+  it("finishes even the longest ramp promptly at zero speed", async () => {
+    const a = await launch("claude", { env: { FAKE_AGENT_SPEED: "0" } });
+    await a.start("[[fake:memory mb=1 grow=4096]]");
+    await a.wait(() => a.ends().length === 1);
+    expect(a.text().trim()).toBe("Holding 1 MB\nMemory released");
+  });
+
+  it("raises Claude's resident memory and releases it before the turn ends", async () => {
+    const a = await launch("claude");
+    const before = residentMb(a.child);
+    await a.start("[[fake:memory mb=64 secs=12]]");
+    await a.wait(() => a.text().includes("Holding 64 MB"));
+    expect(residentMb(a.child) - before).toBeGreaterThanOrEqual(48);
+    expect(a.ends()).toHaveLength(0);
+    await a.wait(() => a.ends().length === 1);
+    expect(a.text().trim()).toBe("Holding 64 MB\nMemory released");
+    expect(a.ends()[0].status).toBe("completed");
+    expect(residentMb(a.child) - before).toBeLessThan(16);
+  });
+
+  it("releases a partly grown allocation when Codex is interrupted", async () => {
+    const a = await launch("codex");
+    const before = residentMb(a.child);
+    const turn = await a.start("[[fake:memory mb=64 grow=20]]");
+    await a.wait(() => a.text().includes("Holding 64 MB"));
+    await a.wait(() => residentMb(a.child) - before >= 16);
+    expect(residentMb(a.child) - before).toBeLessThan(48);
+    await a.rpc("turn/interrupt", { threadId: a.threadId, turnId: turn!.result.turn.id });
+    await a.wait(() => a.ends().length === 1);
+    expect(a.ends()[0].status).toBe("interrupted");
+    expect(residentMb(a.child) - before).toBeLessThan(12);
+    expect(a.text()).not.toContain("Memory released");
+  });
 });
 
 describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {

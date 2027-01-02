@@ -22,6 +22,7 @@ import {
   type FeatureId,
 } from "../../switches/model/featureSwitches";
 import type { InboxProvider } from "../../inbox/model/githubTasks";
+import type { BreakerSetting } from "../../machineHealth/model/breaker";
 
 const SWITCHED_INBOX_PROVIDERS: readonly string[] = [
   "jira",
@@ -804,6 +805,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "memory ram cpu performance process warm park background",
   },
   {
+    id: "chat-memory-limit",
+    section: "providers",
+    label: "Stop a chat that uses too much memory",
+    keywords: "ram limit sleep performance process",
+  },
+  {
     id: "connected-providers",
     section: "model-providers",
     label: "Connected providers",
@@ -1554,6 +1561,32 @@ export function saveIdleAgentLimit(value: IdleAgentLimit) {
   }
 }
 
+const BREAKER_SETTING_KEY = "monocode.breakerSetting";
+export const BREAKER_OPTIONS: { value: BreakerSetting; label: string }[] = [
+  { value: "quarter", label: "A quarter of this Mac's memory" },
+  { value: "half", label: "Half (recommended)" },
+  { value: "three-quarters", label: "Three quarters" },
+  { value: "off", label: "Never" },
+];
+
+export function loadBreakerSetting(): BreakerSetting {
+  try {
+    const raw = localStorage.getItem(BREAKER_SETTING_KEY);
+    return BREAKER_OPTIONS.find(({ value }) => value === raw)?.value ?? "half";
+  } catch {
+    return "half";
+  }
+}
+
+export function saveBreakerSetting(value: BreakerSetting): boolean {
+  try {
+    localStorage.setItem(BREAKER_SETTING_KEY, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const CTRL = IS_MAC ? "⌃" : "Ctrl+";
 
 export type KeybindingRow = {
@@ -1573,6 +1606,7 @@ export const KEYBINDINGS: KeybindingRow[] = [
   { command: "App: Search", keys: `${MOD}K`, when: "Always" },
   { command: "App: Go to File", keys: `${MOD}P`, when: "Always" },
   { command: "App: Command Palette", keys: `${MOD}${SHIFT}P`, when: "Always" },
+  { command: "App: Machine health", keys: `${MOD}${SHIFT}E`, when: "Always" },
   { command: "App: Find in Files", keys: `${MOD}${SHIFT}F`, when: "Always" },
   { command: "App: Open Project", keys: `${MOD}O`, when: "Always" },
   { command: "App: New Window", keys: `${MOD}${SHIFT}N`, when: "Always" },

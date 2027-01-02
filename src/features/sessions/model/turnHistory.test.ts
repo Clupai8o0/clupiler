@@ -23,6 +23,16 @@ beforeEach(() => {
 describe("notes on the next send", () => {
   const rewind = { undoId: "r1", messageNumber: 2, files: 1 };
 
+  it("tells the agent about a memory stop alongside a rewind, including after a failed send", () => {
+    const sent = [{ kind: "memory" as const, memoryBytes: 9.2 * 1024 ** 3, capBytes: 8 * 1024 ** 3 }];
+    const pending = keepRewindNotes(afterRewind({}, rewind), sent);
+    const state = { pendingRewindNotes: keepRewindNotes({ pendingRewindNotes: pending }, sent) };
+    expect(takeRewindNotes(state, "continue")).toBe(
+      "[Note from Clupiler: Clupiler stopped this chat: it was using 9.2 GB of memory, over the 8 GB limit. Send a message to wake it.]\n\n" +
+      rewindNote(2) + "\n\ncontinue",
+    );
+  });
+
   it("keeps a rewind pending when the bar is dismissed", () => {
     const state = afterRewind({}, rewind);
     expect(state.codeRewind).toEqual(rewind);

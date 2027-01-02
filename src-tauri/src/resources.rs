@@ -40,11 +40,16 @@ pub(crate) struct ProcessRoot {
     pub cwd: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceUsage {
     cpu_percent: Option<f64>,
     memory_pressure: Option<u32>,
+    // The Mac reports a pressure level. Only a smoke supplies byte counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used_memory_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_memory_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     swap_used_percent: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,8 +187,104 @@ fn swap_used_percent() -> Option<u32> {
     }
 }
 
+#[derive(Default)]
+pub struct SmokeUsage(Mutex<Option<ResourceUsage>>);
+
+impl SmokeUsage {
+    fn set(&self, usage: Option<ResourceUsage>) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = usage;
+    }
+
+    fn sample(&self, system: impl FnOnce() -> ResourceUsage) -> ResourceUsage {
+        let usage = self.0.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        usage.unwrap_or_else(system)
+    }
+}
+
 #[tauri::command]
-pub fn resource_usage() -> ResourceUsage {
+pub fn smoke_set_resource_usage(
+    app: tauri::AppHandle,
+    _smoke_state: State<'_, crate::smoke::SmokeState>,
+    state: State<'_, SmokeUsage>,
+    usage: Option<ResourceUsage>,
+) -> Result<(), String> {
+    if !crate::smoke::is_enabled(&app) {
+        return Err("smoke commands need a debug smoke build".into());
+    }
+    state.set(usage);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resource_usage(state: State<'_, SmokeUsage>) -> ResourceUsage {
+    state.sample(system_usage)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUsage {
+    memory_bytes: u64,
+    cpu_percent: f64,
+}
+
+#[tauri::command]
+pub async fn resource_app_usage() -> Result<Option<AppUsage>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // Use the same units as the agents, even when none are running.
+        crate::background_work::read(|| {
+            let pid = std::process::id();
+            let output = Command::new("/bin/ps")
+                .env("LC_ALL", "C")
+                .args(["-p", &pid.to_string(), "-o", "pid=,ppid=,%cpu=,rss="])
+                .output()
+                .map_err(|error| error.to_string())?;
+            let process = parse_process(&String::from_utf8_lossy(&output.stdout))
+                .filter(|row| output.status.success() && row.pid == pid)
+                .ok_or("Could not read app usage")?;
+            Ok(Some(AppUsage {
+                memory_bytes: process.memory,
+                cpu_percent: process.cpu,
+            }))
+        })
+        .await?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_memsize(bytes: &[u8]) -> Option<u64> {
+    std::str::from_utf8(bytes).ok()?.trim().parse().ok().filter(|size| *size > 0)
+}
+
+// Reading resource_usage would also reset the pressure notice's CPU sample.
+#[tauri::command]
+pub async fn resource_total_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        static TOTAL: OnceLock<u64> = OnceLock::new();
+        if let Some(total) = TOTAL.get() {
+            return Some(*total);
+        }
+        let total = crate::background_work::read(|| {
+            let output = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            parse_memsize(&output.stdout)
+        }).await.ok()??;
+        Some(*TOTAL.get_or_init(|| total))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn system_usage() -> ResourceUsage {
     #[cfg(target_os = "macos")]
     unsafe {
         static CPU: Mutex<Option<[u32; 4]>> = Mutex::new(None);
@@ -226,6 +327,8 @@ pub fn resource_usage() -> ResourceUsage {
         ResourceUsage {
             cpu_percent,
             memory_pressure: ok.then_some(pressure),
+            used_memory_bytes: None,
+            total_memory_bytes: None,
             swap_used_percent: swap_used_percent(),
             idle_sessions_count,
             idle_sessions_bytes,
@@ -235,6 +338,8 @@ pub fn resource_usage() -> ResourceUsage {
     ResourceUsage {
         cpu_percent: None,
         memory_pressure: None,
+        used_memory_bytes: None,
+        total_memory_bytes: None,
         swap_used_percent: None,
         idle_sessions_count: None,
         idle_sessions_bytes: None,
@@ -326,6 +431,69 @@ pub async fn resource_processes(host: State<'_, HarnessHost>) -> Result<Vec<Owne
         Ok(owned)
     })
     .await?
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessMemory {
+    pids: Vec<u32>,
+    app_bytes: u64,
+    ps_bytes: u64,
+}
+
+fn sum_process_memory(
+    owned: &[OwnedProcess],
+    ps: &str,
+    identify: impl Fn(u32) -> Option<String>,
+) -> Result<HashMap<String, ProcessMemory>, String> {
+    let mut rss = HashMap::new();
+    for line in ps.lines() {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next().and_then(|v| v.parse::<u32>().ok()).ok_or("Invalid ps pid")?;
+        let kb = fields.next().and_then(|v| v.parse::<u64>().ok()).ok_or("Invalid ps rss")?;
+        rss.insert(pid, kb * 1024);
+    }
+    let mut chats = HashMap::<String, ProcessMemory>::new();
+    for process in owned {
+        let pid = process.pid;
+        // A tool may have exited or its pid may now belong to another process.
+        let bytes = rss.get(&pid)
+            .filter(|_| identify(pid).as_ref() == Some(&process.identity))
+            .ok_or_else(|| format!("Process {pid} changed during the memory check"))?;
+        let chat = chats.entry(process.session_id.clone()).or_default();
+        chat.pids.push(pid);
+        chat.app_bytes += process.memory_bytes;
+        chat.ps_bytes += bytes;
+    }
+    Ok(chats)
+}
+
+fn read_process_memory(owned: &[OwnedProcess]) -> Result<HashMap<String, ProcessMemory>, String> {
+    if owned.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let pids = owned.iter().map(|p| p.pid.to_string()).collect::<Vec<_>>().join(",");
+    let output = Command::new("/bin/ps")
+        .args(["-o", "pid=,rss=", "-p", &pids])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Could not read process memory with ps".into());
+    }
+    sum_process_memory(owned, &String::from_utf8_lossy(&output.stdout), identity)
+}
+
+#[tauri::command]
+pub async fn smoke_process_memory(
+    app: tauri::AppHandle,
+    _smoke_state: State<'_, crate::smoke::SmokeState>,
+    host: State<'_, HarnessHost>,
+) -> Result<HashMap<String, ProcessMemory>, String> {
+    if !crate::smoke::is_enabled(&app) {
+        return Err("smoke commands need a debug smoke build".into());
+    }
+    let owned = resource_processes(host).await?;
+    crate::background_work::read(move || read_process_memory(&owned)).await?
 }
 
 fn validate_tool<'a>(
@@ -1351,6 +1519,82 @@ fn close_idle_sessions_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_usage_reads_this_process_in_bytes_and_percent() {
+        let usage = tauri::async_runtime::block_on(resource_app_usage()).unwrap().unwrap();
+        let row = serde_json::to_value(usage).unwrap();
+        let bytes = row["memoryBytes"].as_u64().unwrap();
+        assert!(bytes > 0 && bytes % 1024 == 0);
+        assert!(row["cpuPercent"].as_f64().unwrap() >= 0.0);
+    }
+
+    #[test]
+    fn parses_total_memory_in_bytes() {
+        assert_eq!(parse_memsize(b"17179869184\n"), Some(16_u64 << 30));
+        assert_eq!(parse_memsize(b"0\n"), None);
+        assert_eq!(parse_memsize(b"-1"), None);
+        assert_eq!(parse_memsize(b"unknown"), None);
+    }
+
+    #[test]
+    fn smoke_usage_replaces_every_poll_until_cleared() {
+        let state = SmokeUsage::default();
+        let sample = serde_json::json!({
+            "cpuPercent": 11.5, "memoryPressure": 4, "swapUsedPercent": 63,
+            "idleSessionsCount": 3, "idleSessionsBytes": 20,
+            "usedMemoryBytes": 950, "totalMemoryBytes": 1000,
+        });
+        state.set(Some(serde_json::from_value(sample.clone()).unwrap()));
+        for _ in 0..2 {
+            let usage = state.sample(|| panic!("should not read the Mac"));
+            assert_eq!(serde_json::to_value(usage).unwrap(), sample);
+        }
+        state.set(None);
+        let real = state.sample(|| serde_json::from_value(serde_json::json!({
+            "cpuPercent": 7.0, "memoryPressure": 1,
+        })).unwrap());
+        assert_eq!(serde_json::to_value(real).unwrap(), serde_json::json!({
+            "cpuPercent": 7.0, "memoryPressure": 1,
+        }));
+    }
+
+    #[test]
+    fn smoke_memory_compares_the_same_pids_in_each_chat() {
+        let process = |pid: u32, session: &str, agent: bool, memory_bytes: u64| OwnedProcess {
+            pid, agent, memory_bytes, session_id: session.into(), identity: pid.to_string(),
+            cwd: String::new(), command: String::new(), cpu_percent: 0.0,
+        };
+        let owned = [
+            process(11, "a", true, 1000),
+            process(12, "b", true, 5000),
+            process(13, "a", false, 3000),
+        ];
+        let ps = "  13  3\n 11  1\n 12  5\n 14  50\n";
+        let same = |pid: u32| Some(pid.to_string());
+        let rows = sum_process_memory(&owned, ps, same).unwrap();
+        assert_eq!(serde_json::to_value(rows).unwrap(), serde_json::json!({
+            "a": { "pids": [11, 13], "appBytes": 4000, "psBytes": 4096 },
+            "b": { "pids": [12], "appBytes": 5000, "psBytes": 5120 },
+        }));
+        assert!(sum_process_memory(&owned, "11 1\n12 5", same).is_err());
+        assert!(sum_process_memory(&owned, ps, |_| Some("reused".into())).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn smoke_ps_reads_resident_bytes_for_a_live_process() {
+        let pid = std::process::id();
+        let owned = OwnedProcess {
+            pid, identity: identity(pid).unwrap(), session_id: "chat".into(),
+            cwd: String::new(), command: String::new(), cpu_percent: 0.0,
+            memory_bytes: 1, agent: true,
+        };
+        assert!(read_process_memory(&[owned]).unwrap()["chat"].ps_bytes > 0);
+        assert!(read_process_memory(&[]).unwrap().is_empty());
+    }
+
     #[test]
     fn ancestry_never_includes_unrelated_or_ancestor_processes() {
         let rows = [

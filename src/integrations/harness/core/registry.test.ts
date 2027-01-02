@@ -28,6 +28,7 @@ import {
   stopHarnessJob,
   applyHarnessSettings,
   cancelHarnessTurn,
+  forgetHarnessEarlyStop,
   forgetHarnessSession,
   respondHarnessApproval,
   respondHarnessQuestion,
@@ -882,6 +883,15 @@ describe("harness registry", () => {
       end();
       await running;
     }
+  });
+
+  it("passes on that the app starts a new message, to agents that keep an early Stop", () => {
+    const forgetEarlyStop = vi.fn();
+    registerHarness(stub("cursor", { forgetEarlyStop }));
+    registerHarness(stub("grok"));
+    forgetHarnessEarlyStop("cursor", "chat");
+    forgetHarnessEarlyStop("grok", "chat");
+    expect(forgetEarlyStop).toHaveBeenCalledExactlyOnceWith("chat");
   });
 
   it("tells the adapter whether the turn Stop reached was still held back", async () => {

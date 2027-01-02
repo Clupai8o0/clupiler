@@ -43,6 +43,7 @@ const names = new Set([
   // Codex only: a finished plan card.
   "plan",
   "long",
+  "memory",
   "tool",
   "edit",
   "shell-write",
@@ -122,15 +123,37 @@ export function limitResetAt(reset) {
   return reset === undefined ? 4102444800 : Math.floor(Date.now() / 1000 + reset);
 }
 
+function memoryNumber(key, raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0 || value > 4096) {
+    throw new Error(`${key} must be greater than 0 and at most 4096`);
+  }
+  return value;
+}
+
 function parseScenario(text) {
   const match = text.match(token);
   const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
   const body = source.match(token)?.[1] ?? source;
   const words = body.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   const name = words.shift() ?? "reply";
+  // A title helper only quotes the memory request, even if it is invalid.
+  if (name === "memory" && text.includes(NO_TOOLS)) {
+    return parseScenario("[[fake:reply]]");
+  }
   if (!names.has(name)) {
     throw new Error(`Unknown fake scenario: ${name}`);
   }
+  try {
+    return parseOptions(name, words, !!match);
+  } catch (error) {
+    // OpenCode needs to distinguish invalid requests from unsupported scenarios.
+    error.scenario = name;
+    throw error;
+  }
+}
+
+function parseOptions(name, words, explicit) {
   const options = Object.fromEntries(
     words.map((word) => {
       if (name === "compact" && word === "deaf") return ["deaf", true];
@@ -144,7 +167,7 @@ function parseScenario(text) {
       ];
     }),
   );
-  const defaults = { long: 20, tool: 1, "slow-start": 8, background: 5 };
+  const defaults = { long: 20, memory: 30, tool: 1, "slow-start": 8, background: 5 };
   const secs = Number(options.secs ?? defaults[name] ?? 1);
   if (!Number.isFinite(secs) || secs < 0) {
     throw new Error("secs must be a finite non-negative number");
@@ -159,6 +182,10 @@ function parseScenario(text) {
   return {
     name,
     secs,
+    mb: name === "memory" ? memoryNumber("mb", options.mb) : undefined,
+    grow: name === "memory" && options.grow !== undefined
+      ? memoryNumber("grow", options.grow)
+      : undefined,
     deaf: options.deaf === true,
     reset,
     // The turn the finished job starts: hang never ends, limit hits the limit.
@@ -191,7 +218,7 @@ function parseScenario(text) {
       options.context !== undefined && Number(options.context) > 0
         ? Math.round(Number(options.context))
         : undefined,
-    explicit: !!match,
+    explicit,
   };
 }
 
@@ -221,8 +248,44 @@ export function acpReply(text) {
   return message ? `You said: ${message}` : "";
 }
 
+async function holdMemory({ mb, grow, secs }, signal, emit) {
+  signal.throwIfAborted();
+  const size = Math.ceil(mb * 1024 * 1024);
+  // Thousands of zero-delay timers can still take seconds in a fast test.
+  const ramp = (grow ?? 0) * Math.min(1, delaySpeed());
+  const buffer = new ArrayBuffer(0, { maxByteLength: size });
+  const bytes = new Uint8Array(buffer);
+  function reach(target) {
+    const start = buffer.byteLength;
+    buffer.resize(target);
+    // Reserved pages only count toward resident memory once written.
+    bytes.fill(1, start);
+  }
+  try {
+    if (!ramp) {
+      reach(size);
+    }
+    await emit(`Holding ${mb} MB\n`);
+    if (ramp) {
+      const steps = Math.max(2, Math.ceil(ramp * 4));
+      for (let i = 1; i <= steps; i++) {
+        await delay(grow / steps, signal);
+        reach(Math.floor(size * i / steps));
+      }
+    }
+    await delay(secs, signal);
+  } finally {
+    // A stopped agent can sit idle for a long time before the next GC.
+    buffer.resize(0);
+  }
+  signal.throwIfAborted();
+  await emit("Memory released\n");
+}
+
 export async function acpStream(scenario, signal, emit) {
-  if (scenario.name === "long") {
+  if (scenario.name === "memory") {
+    await holdMemory(scenario, signal, emit);
+  } else if (scenario.name === "long") {
     await longStream(scenario.secs, signal, emit);
     signal.throwIfAborted();
     emit("Long stream completed.\n");
@@ -244,13 +307,17 @@ export function argValue(args, name, fallback) {
         fallback);
 }
 
-export async function delay(seconds, signal) {
+function delaySpeed() {
   const speed = Number(process.env.FAKE_AGENT_SPEED ?? 1);
   if (!Number.isFinite(speed) || speed < 0) {
     throw new Error("FAKE_AGENT_SPEED must be a finite non-negative number");
   }
+  return speed;
+}
+
+export async function delay(seconds, signal) {
   // Keep very long scenarios cancellable without Node's 32-bit timer overflow.
-  let ms = seconds * 1000 * speed;
+  let ms = seconds * 1000 * delaySpeed();
   do {
     const chunk = Math.min(ms, 2 ** 31 - 1);
     await setTimeout(chunk, undefined, { signal });
@@ -609,6 +676,10 @@ export async function play(scenario, driver) {
   }
   if (name === "say") {
     await driver.say(scenario.text);
+    return "completed";
+  }
+  if (name === "memory") {
+    await holdMemory(scenario, driver.signal, (text) => driver.say(text, 0));
     return "completed";
   }
   if (name === "plan") {

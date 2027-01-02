@@ -43,6 +43,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `reply`      | Short streamed Markdown reply in about one second, followed by usage and turn completion.                                                                                                              |
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
+| `memory` | `[[fake:memory mb=200 secs=60]]` says “Holding 200 MB” and holds real memory in the agent until stopped or the time runs out (default 30 seconds). Add `grow=10` to reach the target in equal steps over 10 seconds before the hold. A finished turn says “Memory released”. `mb` is required. Both `mb` and `grow` must be above 0 and at most 4096. One MB is 1,048,576 bytes. Naming prompts skip this scenario. |
 | `say`        | `text="exact reply"`: streams only this text, with `\n` converted to a newline, then completes (Claude and Codex). |
 | `plan`       | **Codex only**, `text="1. Do it"`: completes a plan item with this text, which the app shows as a plan card with Build. |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
@@ -241,7 +242,7 @@ the agent-set smokes. One-shot commands:
 `POST /session/<id>/abort`, and the `GET /event` SSE stream. Events emitted
 before a stream connects are buffered and flushed to the next stream.
 
-Scenarios: `reply` (default), `say`, `long`, `hang`, `deaf`, `crash`, `limit`,
+Scenarios: `reply` (default), `say`, `long`, `memory`, `hang`, `deaf`, `crash`, `limit`,
 and `slow-start`. A prompt arriving during a running turn is treated as a
 steer: both answers stream before the single idle event. Aborts answer `204`
 and emit no events when no turn is running.

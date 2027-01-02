@@ -160,6 +160,37 @@ afterEach(async () => {
 });
 
 describe("settings pages", () => {
+  it("places the chat memory limit after idle agents and remembers Never", async () => {
+    await render("providers");
+    const label = "Stop a chat that uses too much memory";
+    expect(searchSettings(label)[0]).toMatchObject({ section: "providers", settingId: "chat-memory-limit" });
+    const row = container.querySelector('[data-setting-id="idle-agents"]')!.nextElementSibling!;
+    expect(row.getAttribute("data-setting-id")).toBe("chat-memory-limit");
+    expect(row.textContent).toContain("Clupiler stops the chat and keeps it. Your next message wakes it.");
+    const group = row.querySelector(`[role="radiogroup"][aria-label="${label}"]`)!;
+    const choices = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(choices.map((choice) => choice.textContent)).toEqual([
+      "A quarter of this Mac's memory", "Half (recommended)", "Three quarters", "Never",
+    ]);
+    expect(choices[1].getAttribute("aria-checked")).toBe("true");
+    act(() => choices[3].click());
+    expect(localStorage.getItem("monocode.breakerSetting")).toBe("off");
+    expect(choices[3].getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the effective memory limit visible if storage refuses the change", async () => {
+    await render("providers");
+    const row = container.querySelector('[data-setting-id="chat-memory-limit"]')!;
+    const choices = [...row.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => { throw new Error("full"); });
+    act(() => choices[3].click());
+    expect(choices[1].getAttribute("aria-checked")).toBe("true");
+    expect(row.querySelector('[role="alert"]')?.textContent).toContain("save");
+    act(() => choices[3].click());
+    expect(choices[3].getAttribute("aria-checked")).toBe("true");
+    expect(row.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("finds the Setup guide in General and can show it again", async () => {
     const onShowSetup = vi.fn();
     await render("general", { onShowSetup });

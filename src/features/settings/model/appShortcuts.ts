@@ -18,6 +18,7 @@ const APP_SHORTCUTS: [string, string, boolean][] = [
   ["App: Toggle Mono", "i", false],
   ["App: Go to File", "p", false],
   ["App: Command Palette", "p", true],
+  ["App: Machine health", "e", true],
   ["View: Reload", "r", true],
   ["App: Search", "k", false],
   ["App: Settings", ",", false],

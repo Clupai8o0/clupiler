@@ -3,8 +3,8 @@ import { LAYER } from "../../../shared/lib/layers";
 import {
   minimiseRunpodProgress, openRunpodProgress, progressRun, runpodDialog, subscribeRunpodProgress,
 } from "../model/runpodProgressView";
-import { runpodTrouble, runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
-import { snapshotOffset } from "../model/runpodView";
+import { runpodView, startRunpod, subscribeRunpod } from "../model/runpodStore";
+import { runpodTrouble, snapshotOffset } from "../model/runpodView";
 import { RunpodChip } from "./RunpodChip";
 import { RunpodModal } from "./RunpodModal";
 

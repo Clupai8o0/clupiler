@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { habitReadOption } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
@@ -15,7 +16,6 @@ import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
   killChild,
   resolveCursorBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -148,7 +148,7 @@ export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
   const start = beginStart(input.sessionId);
   let live: Live | null;
   try {
-    live = await ensureLive(input, start);
+    live = await startForTurn(input, ensureLive(input, start));
   } catch (error) {
     endStart(input.sessionId, start);
     cancelledThreads.delete(input.sessionId);
@@ -222,7 +222,9 @@ export function respondCursorQuestion(
 export async function cancelCursorTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    if (!cancelWaitingStart(sessionId)) {
+      cancelledThreads.add(sessionId);
+    }
     return;
   }
   // The stopped turn's cost was still spent; report it before muting.
@@ -247,6 +249,11 @@ export async function cancelCursorTurn(sessionId: string): Promise<void> {
     .notify("session/cancel", { sessionId: live.acpSessionId })
     .catch(() => undefined);
   live.acp.rejectPending(new Error("cancelled"));
+}
+
+/** A message the app dropped leaves a stale Stop. A send already starting still needs it. */
+export function forgetCursorEarlyStop(sessionId: string): void {
+  if (!startingByThread.has(sessionId)) cancelledThreads.delete(sessionId);
 }
 
 /** Kill the Cursor process but keep the ACP session id so we can session/load. */
@@ -324,7 +331,9 @@ async function ensureLive(
   }
 
   const { path } = await resolveCursorBinary();
-  if (stopped()) return null;
+  if (stopped() || cancelledThreads.has(input.sessionId)) {
+    return null;
+  }
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
   const abortStart = async (): Promise<null> => {
@@ -374,7 +383,8 @@ async function ensureLive(
   );
 
   if (start) start.acp = acp;
-  await spawnChild(
+  await spawnForTurn(
+    input,
     input.sessionId,
     path,
     ["acp"],

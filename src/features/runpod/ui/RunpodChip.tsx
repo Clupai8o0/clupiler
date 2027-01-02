@@ -4,8 +4,8 @@ import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "../../../app/shell/Us
 import { Modal } from "../../../shared/ui/Modal";
 import { aboutLeft, runProgress, runRate } from "../model/runpodProgress";
 import { openRunpodProgress } from "../model/runpodProgressView";
-import { runpodTrouble, runpodView, subscribeRunpod } from "../model/runpodStore";
-import { isOn, money, offText, timeLeft, turnOffAt, useRunpodClock } from "../model/runpodView";
+import { runpodView, subscribeRunpod } from "../model/runpodStore";
+import { isOn, money, offText, runpodTrouble, timeLeft, turnOffAt, useRunpodClock } from "../model/runpodView";
 import "./runpod.css";
 
 /** Nothing else can say this: without a readable file there is no card and no run to show it on. */

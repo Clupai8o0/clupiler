@@ -1,9 +1,7 @@
-#[cfg(test)]
-use std::collections::HashMap;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -23,10 +21,19 @@ mod turn;
 
 pub(crate) use history::index_hides_files;
 
+type ChatLocks = HashMap<String, Weak<Mutex<()>>>;
+
+#[cfg(test)]
+type CaptureHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct CheckpointStore {
     root: PathBuf,
     gate: Arc<Mutex<()>>,
+    workspace: Arc<RwLock<()>>,
+    chats: Arc<Mutex<ChatLocks>>,
+    #[cfg(test)]
+    capture_hook: Arc<Mutex<Option<CaptureHook>>>,
 }
 
 impl CheckpointStore {
@@ -34,7 +41,38 @@ impl CheckpointStore {
         Self {
             root,
             gate: Arc::new(Mutex::new(())),
+            workspace: Arc::default(),
+            chats: Arc::default(),
+            #[cfg(test)]
+            capture_hook: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn on_capture(&self, hook: impl Fn(&str, &str) + Send + Sync + 'static) {
+        *self.capture_hook.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    fn chat_lock(&self, session_id: &str) -> Result<Arc<Mutex<()>>, String> {
+        let mut chats = self.chats.lock().map_err(|_| "Chat locks poisoned")?;
+        // Only running and waiting commands need to keep a chat lock alive.
+        chats.retain(|_, chat| chat.strong_count() > 0);
+        let entry = chats.entry(session_id.into()).or_default();
+        Ok(entry.upgrade().unwrap_or_else(|| {
+            let chat = Arc::new(Mutex::new(()));
+            *entry = Arc::downgrade(&chat);
+            chat
+        }))
+    }
+
+    // Lock the workspace before the gate. A snapshot still needs the gate
+    // to save its result before a rewind can start.
+    fn exclusive_changing_files<T>(
+        &self,
+        operation: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _files = self.workspace.write().map_err(|_| "Workspace lock poisoned")?;
+        self.exclusive(operation)
     }
 
     fn exclusive<T>(
@@ -609,12 +647,7 @@ pub async fn session_checkpoint_begin_turn(
     validate_id(&turn_id, "turn")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| {
-            if let Some(paths) = &edited_paths {
-                store.capture_turn_paths(&session_id, &cwd, paths)?;
-            }
-            store.begin_turn(&session_id, &cwd, &turn_id)
-        })
+        store.begin_turn_apart(&session_id, &cwd, &turn_id, edited_paths.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -631,7 +664,7 @@ pub async fn session_checkpoint_finish_turn(
     validate_id(&turn_id, "turn")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| store.finish_turn(&session_id, &cwd, &turn_id))
+        store.finish_turn_apart(&session_id, &cwd, &turn_id)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -694,7 +727,9 @@ pub async fn session_checkpoint_rewind(
     validate_id(&turn_id, "turn")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| store.rewind(&session_id, &cwd, &turn_id, move_head))
+        store.exclusive_changing_files(|store| {
+            store.rewind(&session_id, &cwd, &turn_id, move_head)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -726,7 +761,7 @@ pub async fn session_checkpoint_rewind_undo(
     validate_id(&undo_id, "undo")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| store.rewind_undo(&session_id, &cwd, &undo_id))
+        store.exclusive_changing_files(|store| store.rewind_undo(&session_id, &cwd, &undo_id))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -816,7 +851,7 @@ pub async fn session_checkpoint_apply(
     validate_id(&session_id, "session")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| store.apply(&session_id, &from_cwd, &to_cwd))
+        store.exclusive_changing_files(|store| store.apply(&session_id, &from_cwd, &to_cwd))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -875,7 +910,7 @@ pub async fn session_checkpoint_undo(
     validate_id(&session_id, "session")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.exclusive(|store| store.undo(&session_id, &cwd, relative.as_deref()))
+        store.exclusive_changing_files(|store| store.undo(&session_id, &cwd, relative.as_deref()))
     })
     .await
     .map_err(|e| e.to_string())?

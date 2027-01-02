@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import {
-  acpReply, acpText, argValue, delay, fatal, longStream,
+  acpReply, acpStream, acpText, argValue, delay, fatal,
   printVersion, scenarioFor, stream, waitForAbort, writeLine,
 } from "./scenarios.mjs";
 
 const VERSION = "1.19.6";
-const SUPPORTED = new Set(["reply", "say", "long", "hang", "deaf", "crash", "limit", "slow-start"]);
+const SUPPORTED = new Set(["reply", "say", "long", "memory", "hang", "deaf", "crash", "limit", "slow-start"]);
 const args = process.argv.slice(2);
 
 if (args.includes("--version") || args.includes("-v")) {
@@ -125,7 +125,10 @@ function emitIdle(sessionId) {
 function chooseScenario(text) {
   try {
     return scenarioFor(text);
-  } catch {
+  } catch (error) {
+    if (error.scenario === "memory") {
+      return { error: error.message };
+    }
     return { name: "reply", secs: 1, explicit: false, text: "" };
   }
 }
@@ -190,10 +193,8 @@ async function runScenario(session, turn, request) {
     emitDelta("Waiting for interrupt.\n");
     return await waitForAbort(signal);
   }
-  if (name === "long") {
-    await longStream(scenario.secs, signal, emitDelta);
-    signal.throwIfAborted();
-    emitDelta("Long stream completed.\n");
+  if (name === "long" || name === "memory") {
+    await acpStream(scenario, signal, emitDelta);
   } else if (name === "say") {
     if (scenario.text) { await stream(scenario.text, 0.03, signal, emitDelta); }
   } else {
@@ -290,7 +291,12 @@ async function handle(req, res) {
       return sendJson(res, 200, { id: sessionId });
     }
     if (method === "DELETE") {
+      const turn = sessions.get(sessionId)?.active;
       sessions.delete(sessionId);
+      if (turn) {
+        turn.controller.abort();
+        await turn.done;
+      }
       return sendEmpty(res, 204);
     }
     return sendJson(res, 404, { error: "Not found" });
@@ -301,7 +307,11 @@ async function handle(req, res) {
       return sendJson(res, 200, { info: {}, parts: [{ type: "text", text: "Fake title" }] });
     }
   } else if (method === "POST" && action === "prompt_async") {
-    startPrompt(getSession(sessionId), requestFrom(body), res);
+    const request = requestFrom(body);
+    if (request.scenario.error) {
+      return sendJson(res, 400, { error: request.scenario.error });
+    }
+    startPrompt(getSession(sessionId), request, res);
     return;
   } else if (method === "POST" && action === "abort") {
     abortSession(getSession(sessionId), res);

@@ -11,6 +11,16 @@ export type SmokeScript = {
   steps: SmokeStep[];
 };
 
+export type PressureStep =
+  | { do: "pressure"; memoryPercent: number }
+  | { do: "pressure"; off: true };
+
+export type ProcessMemory = Record<string, {
+  pids: number[];
+  appBytes: number;
+  psBytes: number;
+}>;
+
 export type MeasureActionStep =
   | HealthCheckStep
   | { do: "click"; text?: string; selector?: string; nth?: number }
@@ -19,6 +29,7 @@ export type MeasureActionStep =
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
   | { do: "lowPower"; on: boolean }
+  | PressureStep
   | { do: "windowHide" }
   | { do: "windowShow" }
   /** Writes or deletes a file from outside the app, like a terminal or agent. */
@@ -79,6 +90,7 @@ export type SmokeStep =
   | PasteStep
   | { do: "press"; key: string; selector?: string; window?: "second" }
   | { do: "lowPower"; on: boolean }
+  | PressureStep
   | { do: "windowHide" }
   | { do: "windowShow" }
   /** Checks a file (or glob) on disk; the Node runner does the work. */
@@ -101,6 +113,7 @@ export type SmokeStep =
   | { do: "select"; selector: string }
   | { do: "mark"; name: string }
   | { do: "rss"; name: string }
+  | { do: "processMemory"; name: string }
   | { do: "quitCount"; name: string; equals: number; until?: number }
   /** Time from the action until the target shows, or with `gone` until it goes. */
   | ({
@@ -138,6 +151,7 @@ export type SmokeResult = {
   launchedAtMs: number;
   marks: Record<string, number>;
   rss: Record<string, number>;
+  processMemory: Record<string, ProcessMemory>;
   timings: Record<string, number>;
   steps: StepRecord[];
   snapshots: string[];

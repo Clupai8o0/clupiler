@@ -26,7 +26,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
 } from "react";
@@ -46,6 +45,10 @@ import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { WaitingMark } from "../../features/sessions/ui/WaitingMark";
+import { useAsleepSet } from "../../features/machineHealth/hooks/useAsleep";
+import { useSleepMenu } from "../../features/machineHealth/hooks/useSleepMenu";
+import type { SleepChatDeps } from "../../features/machineHealth/model/sleepChat";
+import { AsleepMark, asleepLabel } from "../../features/machineHealth/ui/AsleepMark";
 import { TabLabel } from "../../shared/ui/TabLabel";
 import { WindowControls } from "./WindowControls";
 import { PixelMascot } from "../../features/projects/ui/PixelMascot";
@@ -98,6 +101,7 @@ export type Tab = {
   /** Other conversation titles in this tab, focused session omitted. */
   more: string[];
   sessionCount: number;
+  sessionIds?: string[];
   harnesses: HarnessId[];
   /** Harnesses with an in-flight turn in this tab. */
   busyHarnesses: HarnessId[];
@@ -187,6 +191,7 @@ type Props = {
   /** Closes the given tabs, keeping the active one as a blank session. */
   onCloseAll?: (ids: string[]) => void;
   onArchiveTab?: (id: string) => void;
+  sleep?: SleepChatDeps;
   onDeleteTab?: (id: string) => void;
   onReorder: (ids: string[], movedId?: string) => void;
   onPlaceOnPane?: (tabId: string, targetId: string, edge: PaneEdge) => void;
@@ -194,6 +199,44 @@ type Props = {
   recents?: RecentProject[];
   onSelectProject?: (path: string) => void;
 };
+
+export function titleTabsEqual(a: Tab[], b: Tab[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((tab, index) => {
+    const other = b[index];
+    return (
+      other != null &&
+      tab.id === other.id &&
+      tab.appView === other.appView &&
+      tab.mono?.mascot === other.mono?.mascot &&
+      tab.mono?.color === other.mono?.color &&
+      tab.mono?.status === other.mono?.status &&
+      tab.project === other.project &&
+      tab.title === other.title &&
+      tab.startedOnPhone === other.startedOnPhone &&
+      tab.sessionCount === other.sessionCount &&
+      (tab.sessionIds ?? []).join("\u0000") === (other.sessionIds ?? []).join("\u0000") &&
+      tab.dirty === other.dirty &&
+      tab.more.join("\u0000") === other.more.join("\u0000") &&
+      tab.harnesses.join("\u0000") === other.harnesses.join("\u0000") &&
+      tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
+      (tab.waitingHarnesses ?? []).join("\u0000") ===
+        (other.waitingHarnesses ?? []).join("\u0000") &&
+      (tab.doneHarnesses ?? []).join("\u0000") ===
+        (other.doneHarnesses ?? []).join("\u0000") &&
+      tab.needs === other.needs &&
+      tab.files.join("\u0000") === other.files.join("\u0000") &&
+      tab.multiPane === other.multiPane &&
+      tab.fileFocused === other.fileFocused &&
+      tab.blank === other.blank &&
+      tab.terminal === other.terminal &&
+      tab.previewFileId === other.previewFileId &&
+      tab.groupId === other.groupId
+    );
+  });
+}
 
 function sessionMeta(tab: Tab): string {
   if (tab.more.length === 1) return tab.more[0];
@@ -401,10 +444,12 @@ function TitleTabItem({
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onPinFile?: (fileId: string) => void;
-  onContextMenu: (id: string, event: ReactMouseEvent<HTMLDivElement>) => void;
+  onContextMenu: (id: string, x: number, y: number) => void;
   itemRef?: (el: HTMLDivElement | null) => void;
 }) {
   const { headline, meta, tooltip } = tabCopy(tab);
+  const asleepIds = useAsleepSet();
+  const asleep = tab.sessionIds?.some((id) => asleepIds.has(id));
   const fileIcon = tab.files[0];
   const AppViewIcon = tab.appView ? APP_VIEW_ICONS[tab.appView] : null;
   const needsLook = tab.needs ? NEEDS_LOOK[tab.needs] : undefined;
@@ -425,7 +470,7 @@ function TitleTabItem({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onContextMenu(tab.id, event);
+        onContextMenu(tab.id, event.clientX, event.clientY);
       }}
       onMouseDownCapture={(event) => {
         if (event.button === 1) event.preventDefault();
@@ -447,10 +492,18 @@ function TitleTabItem({
       <button
         type="button"
         title={accessibleTooltip}
-        aria-label={accessibleTooltip}
+        aria-label={asleep ? `${accessibleTooltip} · ${asleepLabel}` : accessibleTooltip}
         data-tauri-drag-region="false"
         data-title-tab
         data-title-tab-active={active || undefined}
+        onKeyDown={(event) => {
+          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            onContextMenu(tab.id, rect.left, rect.bottom);
+          }
+        }}
         onClick={() => {
           if (sortable.consumeClick()) return;
           onSelect(tab.id);
@@ -501,6 +554,7 @@ function TitleTabItem({
             <FileTypeIcon name={fileIcon} isDir={false} size={14} />
           </span>
         )}
+        {asleep ? <AsleepMark /> : null}
         {/* Keep two-line tabs compact while leaving room for descenders. */}
         <span className="flex min-w-0 flex-1 flex-col justify-center">
           <span className="flex min-w-0 items-center gap-1">
@@ -860,6 +914,7 @@ function TitleBarComponent({
   onCloseMany,
   onCloseAll,
   onArchiveTab,
+  sleep,
   onDeleteTab,
   onReorder,
   onPlaceOnPane,
@@ -1021,6 +1076,10 @@ function TitleBarComponent({
   const contextTab = tabMenu
     ? tabs.find((tab) => tab.id === tabMenu.tabId)
     : undefined;
+  const sleepMenu = useSleepMenu(
+    contextTab?.sessionCount === 1 ? contextTab.sessionIds?.[0] : undefined,
+    sleep,
+  );
   const contextCloseIds = contextTab
     ? {
         others: titleTabContextCloseIds(tabs, contextTab.id, "others"),
@@ -1067,9 +1126,10 @@ function TitleBarComponent({
               },
             ]
           : []),
-        ...(contextTab.sessionCount > 0 && (onArchiveTab || onDeleteTab)
+        ...(contextTab.sessionCount > 0 && (sleepMenu || onArchiveTab || onDeleteTab)
           ? [
               { kind: "sep" as const },
+              ...(sleepMenu ? [sleepMenu.item] : []),
               ...(onArchiveTab
                 ? [
                     {
@@ -1107,6 +1167,10 @@ function TitleBarComponent({
     setTabMenu(null);
     if (id === "close") {
       onClose(contextTab.id);
+      return;
+    }
+    if (id === "sleep") {
+      sleepMenu?.pick();
       return;
     }
     if (id === "archive") {
@@ -1405,13 +1469,7 @@ function TitleBarComponent({
                       onSelect={onSelect}
                       onClose={onClose}
                       onPinFile={onPinFile}
-                      onContextMenu={(tabId, event) =>
-                        setTabMenu({
-                          tabId,
-                          x: event.clientX,
-                          y: event.clientY,
-                        })
-                      }
+                      onContextMenu={(tabId, x, y) => setTabMenu({ tabId, x, y })}
                       itemRef={
                         !entry.closing && tab.id === activeId
                           ? (el) => {

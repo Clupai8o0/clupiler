@@ -259,6 +259,31 @@ describe("runSmokeScript", () => {
     });
   });
 
+  it("saves per-chat processMemory samples across reload alongside app rss", async () => {
+    const config = {
+      launchedAtMs: 1000,
+      script: {
+        name: "memory",
+        steps: [
+          { do: "processMemory", name: "busy" },
+          { do: "reload" },
+          { do: "processMemory", name: "idle" },
+          { do: "rss", name: "idle" },
+          { do: "quit" },
+        ],
+      },
+    };
+    const busy = { chat: { pids: [3, 4], appBytes: 1000, psBytes: 1024 } };
+    invoke.mockResolvedValueOnce(busy).mockResolvedValueOnce({});
+    await runSmokeScript(config, deps());
+    await runSmokeScript(config, deps());
+    expect(invoke.mock.calls.slice(0, 2)).toEqual([["smoke_process_memory"], ["smoke_process_memory"]]);
+    const payload = invoke.mock.calls.find(([cmd]) => cmd === "smoke_write")?.[1].contents;
+    expect(JSON.parse(payload)).toMatchObject({
+      ok: true, processMemory: { busy, idle: {} }, rss: { idle: 1000 },
+    });
+  });
+
   it("runs steps after the seed flag is set", async () => {
     session.setItem(SMOKE_SEEDED_KEY, "1");
     await runSmokeScript(

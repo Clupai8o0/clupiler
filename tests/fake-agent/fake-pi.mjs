@@ -233,7 +233,7 @@ async function runTurn(turn) {
       await longStream(scenario.secs, signal, send);
       signal.throwIfAborted();
       send("Long stream completed.\n");
-    } else if (["hang", "deaf"].includes(scenario.name)) {
+    } else if (["hang", "deaf", "memory"].includes(scenario.name)) {
       await acpStream(scenario, signal, send);
     } else {
       const echo = acpReply(turn.message);
@@ -409,6 +409,11 @@ async function handleFrame(frame) {
       respond(id, type, {});
       const steered = steerText(message);
       lastAssistantText = (lastAssistantText || "") + steered;
+      return;
+    }
+    // Only one turn can own the abort handle and the end event.
+    if (activeTurn) {
+      respond(id, type, { success: false, error: "A turn is already running" });
       return;
     }
     const stripped = message.replace(/<(monocode_\w+)>[\s\S]*?<\/\1>/g, "").trim();

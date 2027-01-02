@@ -13,6 +13,7 @@ import {
   stopClaudeJob,
   hasClaudeLiveWork,
   applyClaudeSettings,
+  forgetClaudeEarlyStop,
 } from "./claude";
 import { refreshClaudeCatalog } from "./claudeCatalog";
 import {
@@ -35,6 +36,7 @@ export const claudeAdapter: HarnessAdapter = {
   compactContext: compactClaudeContext,
   steerTurn: steerClaudeTurn,
   cancelTurn: cancelClaudeTurn,
+  forgetEarlyStop: forgetClaudeEarlyStop,
   respondApproval: respondClaudeApproval,
   respondQuestion: respondClaudeQuestion,
   stopSession: stopClaudeSession,

@@ -81,7 +81,7 @@ async function prepare(
   if (input.migrationOnly && store.hasThread)
     return { config: {}, hasThread: true };
   const release = await acquireHarnessBridge();
-  const id = `${input.sessionId}:codex-store:${input.providerAccountId ?? "default"}`;
+  const id = `monocode-codex-store-${crypto.randomUUID()}`;
   const rpc: JsonRpcClient = new JsonRpcClient(
     id,
     {

@@ -1,3 +1,5 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -6,7 +8,6 @@ import { DevinSubagents } from "./devinSubagents";
 import {
   killChild,
   resolveDevinBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -186,6 +187,7 @@ export function respondDevinApproval(
 }
 
 export async function cancelDevinTurn(sessionId: string): Promise<void> {
+  cancelWaitingStart(sessionId);
   const startup = startups.get(sessionId);
   if (startup) startup.cancelled = true;
   const live = liveByThread.get(sessionId);
@@ -289,7 +291,7 @@ export async function startDevinAcp(
   childId: string,
   cwd: string,
   rpc: JsonRpcClient,
-  options: { allowBrowser?: boolean; askBeforeEdits?: boolean } = {},
+  options: { allowBrowser?: boolean; askBeforeEdits?: boolean; turn?: HarnessSessionInput } = {},
 ): Promise<void> {
   const { path } = await resolveDevinBinary();
   const apiKey = await readDevinApiKey(path);
@@ -298,7 +300,12 @@ export async function startDevinAcp(
   }
   // Stopped while the binary and login were being resolved: spawn nothing.
   if (rpc.isClosed) throw new Error("Devin session stopped");
-  await spawnChild(
+  if (options.turn && startups.get(childId)?.cancelled) {
+    unwatchChild(childId);
+    throw new StartCancelled();
+  }
+  await spawnForTurn(
+    options.turn,
     childId,
     path,
     ["acp"],
@@ -360,7 +367,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live | null> {
       await teardownChild(input.sessionId);
       if (startup.stopped || startup.cancelled) return null;
     }
-    const live = await startLive(input, startup);
+    const live = await startForTurn(input, startLive(input, startup));
     return startup.cancelled || startup.stopped ? null : live;
   } catch (error) {
     // A start the user stopped or cancelled ends quietly, also when Devin
@@ -422,6 +429,7 @@ async function startLive(input: HarnessSessionInput, startup: Startup): Promise<
     const asksBeforeEdits = devinAsksBeforeEdits(input.runtimeMode);
     await startDevinAcp(input.sessionId, input.cwd, rpc, {
       askBeforeEdits: asksBeforeEdits,
+      turn: input,
     });
 
     let setup: unknown;
@@ -506,7 +514,7 @@ async function startLive(input: HarnessSessionInput, startup: Startup): Promise<
     const superseded =
       startup.stopped &&
       (startups.has(input.sessionId) || liveByThread.has(input.sessionId));
-    if (!superseded) {
+    if (!superseded && !(error instanceof StartCancelled)) {
       unwatchChild(input.sessionId);
       await killChild(input.sessionId).catch(() => undefined);
     }

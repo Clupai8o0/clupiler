@@ -108,6 +108,35 @@ it("skips a turn that Stop reached while the app was still preparing it", async 
   expect(wire.sent.some((f) => f.type === "user")).toBe(false);
 });
 
+// The app drops a message it was still preparing when Stop came, so that Stop's
+// marker never meets its message. The next message must not be taken for it.
+it("forgets an early Stop once the app starts the next message", async () => {
+  await claude.cancelClaudeTurn("s");
+  claude.forgetClaudeEarlyStop("s");
+  const turn = claude.sendClaudeTurn({ ...input(), text: "next" });
+  await flush();
+  expect(wire.sent.at(-1)).toMatchObject({
+    type: "user",
+    message: { content: [{ text: "next" }] },
+  });
+  result();
+  await turn;
+});
+
+it("keeps an early Stop for a message that is already on its way to Claude", async () => {
+  claude.bindClaudeSession("s", oldId, "/repo");
+  wire.ack = false;
+  const turn = claude.sendClaudeTurn({ ...input(), text: "cancel me" });
+  await claude.cancelClaudeTurn("s");
+  claude.forgetClaudeEarlyStop("s");
+  await flush();
+  wire.ack = true;
+  failStartup(missing, [missing]);
+  await flush();
+  expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+  await turn;
+});
+
 it("keeps no cancellation for a turn the registry stopped by itself", async () => {
   await claude.cancelClaudeTurn("s", { heldBack: true });
   const turn = claude.sendClaudeTurn({ ...input(), text: "next" });

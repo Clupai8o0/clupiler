@@ -58,12 +58,12 @@ it("tries again when it can't listen for updates", async () => {
   store = await import("./runpodStore");
   store.startRunpod();
   await vi.advanceTimersByTimeAsync(0);
-  expect(store.runpodTrouble(store.runpodView())).toBe("damaged");
+  expect(store.runpodView().error).toBe("damaged");
   mocks.changed.mockImplementation(async (apply) => void (publish = apply));
   mocks.state.mockResolvedValue(snapshot(1));
   await vi.advanceTimersByTimeAsync(60_000);
   expect(mocks.changed).toHaveBeenCalledTimes(2);
-  expect(store.runpodTrouble(store.runpodView())).toBeNull();
+  expect(store.runpodView().error).toBeNull();
 });
 
 it("retries each menu independently, including after a stop", async () => {

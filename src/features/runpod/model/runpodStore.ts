@@ -157,16 +157,3 @@ export function subscribeRunpod(listener: () => void): () => void {
 }
 
 export const runpodView = (): RunpodView => view;
-
-/** What is wrong outside any one run: Runpod's file can't be read, or an old model is stuck in the menu. */
-export function runpodTrouble({ error, menuProblems }: RunpodView): string | null {
-  if (error) {
-    return error;
-  }
-  for (const [key, problem] of menuProblems) {
-    if (key === "storage" || key.startsWith("remove:")) {
-      return `Couldn't tidy the model menu. ${problem}`;
-    }
-  }
-  return null;
-}

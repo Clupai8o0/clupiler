@@ -198,7 +198,8 @@ import { requestRunpodChat, useRunpodSetupChat } from "../features/runpod/model/
 import { RUNPOD_CLIENT_NOTE, RUNPOD_NOTE } from "../features/runpod/model/runpodGuide";
 import { connectRunpodChats } from "../features/runpod/model/runpodNotices";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
-import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
+import { MachineHealthNotices } from "../features/machineHealth/ui/MachineHealthNotices";
+import { holdForBreaker, pendingBreakerTrip } from "../features/machineHealth/model/breakerLoop";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
 import { AccountHealthNotice } from "../features/accountHealth/ui/AccountHealthNotice";
 import { HealthSignInProvider } from "../features/accountHealth/ui/HealthActions";
@@ -212,8 +213,12 @@ import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDial
 import {
   MonoViewActions,
   TitleBar,
+  titleTabsEqual,
   type Tab as TitleTab,
 } from "./shell/TitleBar";
+import { useSleepChatDeps } from "../features/machineHealth/hooks/useSleepChatDeps";
+import { toggleHealthPanel } from "../features/machineHealth/model/healthPanelStore";
+import { HealthPanel } from "../features/machineHealth/ui/HealthPanel";
 import {
   APP_VIEW_LABELS,
   appViewForTab,
@@ -1382,41 +1387,6 @@ function confirmDiscardUnsaved(message: string): Promise<boolean> {
   return ask(message, { title: "Clupiler", kind: "warning" });
 }
 
-function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((tab, index) => {
-    const other = b[index];
-    return (
-      other != null &&
-      tab.id === other.id &&
-      tab.appView === other.appView &&
-      tab.mono?.mascot === other.mono?.mascot &&
-      tab.mono?.color === other.mono?.color &&
-      tab.mono?.status === other.mono?.status &&
-      tab.project === other.project &&
-      tab.title === other.title &&
-      tab.startedOnPhone === other.startedOnPhone &&
-      tab.sessionCount === other.sessionCount &&
-      tab.dirty === other.dirty &&
-      tab.more.join("\u0000") === other.more.join("\u0000") &&
-      tab.harnesses.join("\u0000") === other.harnesses.join("\u0000") &&
-      tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
-      (tab.waitingHarnesses ?? []).join("\u0000") ===
-        (other.waitingHarnesses ?? []).join("\u0000") &&
-      (tab.doneHarnesses ?? []).join("\u0000") ===
-        (other.doneHarnesses ?? []).join("\u0000") &&
-      tab.needs === other.needs &&
-      tab.files.join("\u0000") === other.files.join("\u0000") &&
-      tab.multiPane === other.multiPane &&
-      tab.fileFocused === other.fileFocused &&
-      tab.blank === other.blank &&
-      tab.terminal === other.terminal &&
-      tab.previewFileId === other.previewFileId &&
-      tab.groupId === other.groupId
-    );
-  });
-}
-
 // Register capabilities before composer hooks choose their discovery strategy.
 registerBuiltinHarnesses();
 // A Mono and its habit runs have full access, but a shell command that
@@ -1700,8 +1670,9 @@ function Workspace({
       return next;
     });
   }, []);
-  const [inboxAskPortal, setInboxAskPortal] =
-    useState<InboxSessionPortal | null>(null);
+  const [inboxPanel, setInboxAskPortal] = useState<InboxSessionPortal | null>(null);
+  const [memoryAsk, setMemoryAsk] = useState<InboxSessionPortal | null>(null);
+  const inboxAskPortal = memoryAsk ?? inboxPanel;
   const openingInboxSessions = useRef(new Map<string, Promise<string>>());
   const [notesViewOpen, setNotesViewOpen] = useState(false);
   const [automationsViewOpen, setAutomationsViewOpen] = useState(false);
@@ -2161,7 +2132,7 @@ function Workspace({
       !playViewOpen &&
       !settingsOpen &&
       !monoViewId,
-    standaloneSessionId: inboxViewOpen
+    standaloneSessionId: inboxViewOpen || memoryAsk
       ? inboxAskPortal?.sessionId
       : !searchViewOpen &&
           !notesViewOpen &&
@@ -3041,7 +3012,7 @@ function Workspace({
     return !!focused && ids.has(focused.id);
   }, [activeTab, currentProjectDock, runningTerminals]);
 
-  const activeSessionId = inboxViewOpen
+  const activeSessionId = inboxViewOpen || memoryAsk
     ? inboxAskPortal?.sessionId
     : shownMonoSessionId && monoShownSessionFocused
       ? shownMonoSessionId
@@ -8410,14 +8381,17 @@ function Workspace({
     setComposerFocused(false);
   }, []);
 
-  /** Send a settings change to the chat's running Claude now, so a mode
-   * change also covers the turn in progress. No process: nothing to do. */
+  /** Access changes also apply to local turns waiting for Sleep to finish. */
   const applyLiveSettings = useCallback(
     (session: Session) => {
-      if (session.harness !== "claude" || runsElsewhere(session)) return;
+      if (runsElsewhere(session) || !isLiveHarness(session.harness)) {
+        return;
+      }
       const providerAccountId =
         session.providerAccountId ??
-        selectedProviderAccountId(session.harness, session.cwd);
+        (supportsProviderAccounts(session.harness)
+          ? selectedProviderAccountId(session.harness, session.cwd)
+          : undefined);
       void applyHarnessSettings({
         harness: session.harness,
         sessionId: session.id,
@@ -8673,12 +8647,6 @@ function Workspace({
   // Set below, beside the code that releases a moved chat's runtime.
   const leaveOutgoingRuntime = useRef<(session: Session) => Session>((session) => session);
 
-  const takeRewindNoteRef = useRef<
-    (
-      sessionId: string,
-      text: string,
-    ) => { text: string; notes: PendingRewindNote[] }
-  >((_sessionId, text) => ({ text, notes: [] }));
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -8897,6 +8865,8 @@ function Workspace({
           return false;
         // A queue the window kept comes along and follows this message.
         const runtime = adoptWindowQueue(current, runtimeHooks, false);
+        // This runtime may have been created while the old agent was stopping.
+        holdForBreaker(runtime, pendingBreakerTrip(sessionId));
         const id = options?.appRequestId ?? crypto.randomUUID();
         const message: QueuedMessage = {
           id, text, attachments, noteCard, handoffCard, intent, habitTurn,
@@ -9079,12 +9049,13 @@ options?.monoBubble;
             () => projectLocationSyncs.current.delete(key),
           );
         }
+        const beforeSync = turnGen.current.get(sessionId);
         return submitAfterProjectSync({
           cwd: current.cwd,
           sync,
           applyLocationChange: applyProjectLocationChange,
           submit: async () => {
-            const accepted = await submitAfterProjectSyncRef.current(
+            const accepted = beforeSync === turnGen.current.get(sessionId) && await submitAfterProjectSyncRef.current(
               sessionId,
               text,
               attachments,
@@ -9799,29 +9770,27 @@ options?.monoBubble;
         // A send that fails may never reach the agent: its rewind and undo
         // notes go out again with the next message.
         let sentRewindNotes: PendingRewindNote[] = [];
-        const takeRewindNote = (_sessionId: string, text: string) => {
-          const taken = takeRewindNoteRef.current(sessionId, text);
-          sentRewindNotes = taken.notes;
-          return taken.text;
-        };
         const keepRewindNotesOfFailedSend = () => {
           const sent = sentRewindNotes;
           sentRewindNotes = [];
-          if (!sent.length) return;
-          setSessions((prev) =>
-            prev.map((entry) =>
-              entry.id === sessionId
-                ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
-                : entry,
-            ),
-          );
+          if (sent.length) {
+            setSessions((prev) => prev.map((entry) => entry.id === sessionId
+              ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
+              : entry));
+          }
         };
         try {
           const prepared = await prepareAttachments(attachments);
+          if (turnGen.current.get(sessionId) !== gen) {
+            return;
+          }
+          // A native command owns its arguments. Keep notes for a chat prompt.
+          const source = rawCommand ? undefined : sessionState.session(sessionId);
+          const withPendingNotes = (text: string) => source ? takeRewindNotes(source, text) : text;
           const prompt =
             intent === "build" && approvedPlan
-              ? takeRewindNote(sessionId, buildPlanPrompt(approvedPlan.text))
-              : await preparePrompt(takeRewindNote(sessionId, harnessText), {
+              ? withPendingNotes(buildPlanPrompt(approvedPlan.text))
+              : await preparePrompt(withPendingNotes(harnessText), {
                   harness: current.harness,
                   sessionId,
                   cwd: workCwd,
@@ -9830,6 +9799,7 @@ options?.monoBubble;
             ? options?.orchestrationRetry?.response
               ? orchestrationRepairPrompt({
                   ...proposalDraft,
+                  request: prompt,
                   error: options.orchestrationRetry.error,
                   response: options.orchestrationRetry.response,
                 })
@@ -9844,11 +9814,14 @@ options?.monoBubble;
           const earlier = queuedHandoff
             ? userMessagesAfterHandoff(current)
             : [];
+          const latestMode = () =>
+            sessionsRef.current.find((chat) => chat.id === sessionId)?.runtimeMode;
           if (editedResend && canRewindHarnessLastTurn(current.harness)) {
             try {
               await rewindHarnessLastTurn({
                 harness: current.harness,
                 sessionId,
+                canStart: () => turnGen.current.get(sessionId) === gen,
                 cwd: workCwd,
                 model: current.model,
                 modelSettings: current.modelSettings,
@@ -9866,7 +9839,7 @@ options?.monoBubble;
                   if (turnGen.current.get(sessionId) !== gen) return;
                   enqueueHarnessEvent(sessionId, event);
                 },
-              });
+              }, latestMode);
             } catch (error) {
               flushHarnessEvents();
               editedResend.reject();
@@ -9926,6 +9899,7 @@ options?.monoBubble;
               habitAppCli,
               text,
               attachments: turnAttachments,
+              onHeldBack: keepRewindNotesOfFailedSend,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
               // A runtime turn ends on the provider's own end-of-turn frame,
               // never on the interrupt reply: the runtime kills a child that
@@ -9937,7 +9911,7 @@ options?.monoBubble;
                 ? { onTurnResult: () => options.runtimeTurn?.providerEnded?.() }
                 : {}),
               onEvent: routeTurnEvent,
-            });
+            }, latestMode);
           };
           let sendText = orchestrator.prompt(
             sessionId,
@@ -10127,7 +10101,23 @@ options?.monoBubble;
           if (mono && !rawCommand) sendText = monoTurn(sendText, appContext);
           else if (appContext.length)
             sendText += `\n\n${appContext.join("\n\n")}`;
+          if (turnGen.current.get(sessionId) !== gen) {
+            recoverEditedResend();
+            return;
+          }
+          // Stop during prompt preparation leaves the notes for the next turn.
+          if (source?.codeRewind || source?.pendingRewindNotes) {
+            sentRewindNotes = pendingRewindNotes(source);
+            setSessions((prev) => prev.map((entry) => entry.id === sessionId &&
+              entry.pendingRewindNotes === source.pendingRewindNotes && (!entry.codeRewind || entry.codeRewind === source.codeRewind)
+              ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
+              : entry));
+          }
           await sendTurn(sendText);
+          if (turnGen.current.get(sessionId) !== gen) {
+            recoverEditedResend();
+            return;
+          }
           if (tellHtmlRules && !providerFailureSeen) {
             markHtmlPreviewRulesSent(
               sessionId,
@@ -10241,7 +10231,9 @@ options?.monoBubble;
             });
           }
           if (turnGen.current.get(sessionId) !== gen) return;
-          if (providerFailureSeen) keepRewindNotesOfFailedSend();
+          if (providerFailureSeen || isProviderFailureText(controlText)) {
+            keepRewindNotesOfFailedSend();
+          }
           flushHarnessEvents();
           controlOutcome = {
             status:
@@ -10421,24 +10413,6 @@ options?.monoBubble;
   submitAfterProjectSyncRef.current = submitSession;
 
   // Slot 3: code rewind and merge back. Dismissing the bar keeps the notes.
-  takeRewindNoteRef.current = (sessionId: string, text: string) => {
-    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    if (!session?.codeRewind && !session?.pendingRewindNotes) {
-      return { text, notes: [] };
-    }
-    setSessions((prev) =>
-      prev.map((entry) =>
-        entry.id === sessionId
-          ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
-          : entry,
-      ),
-    );
-    return {
-      text: takeRewindNotes(session, text),
-      notes: pendingRewindNotes(session),
-    };
-  };
-
   const onRewindCode = useCallback(
     async (sessionId: string, blockId: string): Promise<void> => {
       const session = sessionsRef.current.find((entry) => entry.id === sessionId);
@@ -12433,6 +12407,7 @@ options?.monoBubble;
     cancelLocalTurn,
     onStopRef,
   });
+  const sleep = useSleepChatDeps(sessionsRef, engineChatsRef, onStop);
 
   useEffect(() => {
     if (playDockOpen) return;
@@ -15274,6 +15249,7 @@ options?.monoBubble;
           run("open_settings", () => a.openSettings());
         else if (shortcut === "App: Find in Files")
           run("find_in_project", a.onFindInProject);
+        else if (shortcut === "App: Machine health" && !e.repeat) { toggleHealthPanel(); }
         return;
       }
     };
@@ -16198,6 +16174,7 @@ options?.monoBubble;
       onClose={onCloseDisplayedTab}
       onCloseMany={onCloseDisplayedTabs}
       onCloseAll={onCloseAllDisplayedTabs}
+      sleep={sleep}
       onArchiveTab={onArchiveTitleTab}
       onDeleteTab={onDeleteTitleTab}
       onReorder={onReorderDisplayedTabs}
@@ -16346,6 +16323,7 @@ options?.monoBubble;
       onSessionNavigationOrder={onSessionNavigationOrder}
       onPlaceSessionOnPane={onPlaceSessionOnPane}
       onRenameSession={onRenameHistorySession}
+      sleep={sleep}
       onArchiveSession={onArchiveHistorySession}
       onArchiveSessions={onArchiveHistorySessions}
       onPinSession={onPinHistorySession}
@@ -16892,7 +16870,7 @@ options?.monoBubble;
                       .filter((session) => session.inboxAsk)
                       .map((session) => {
                         const visible =
-                          inboxViewOpen &&
+                          (inboxViewOpen || !!memoryAsk) &&
                           inboxAskPortal?.sessionId === session.id;
                         return (
                           <SessionSurface
@@ -17127,9 +17105,7 @@ options?.monoBubble;
               openPaths={openFilePaths}
               initialQuery={filePickerInitialQuery}
               onOpenFile={onOpenFile}
-              onRunAction={(id) => {
-                if (id === "reload") actions.current.onReload();
-              }}
+              onRunAction={onReload}
               onClose={() => setFilePickerOpen(false)}
             />
           ) : null}
@@ -17187,10 +17163,19 @@ options?.monoBubble;
             }
             onHeightChange={setNewLayoutNoticeHeight}
           />
-          <ResourcePressureNotice
-            sessions={sessionsRef}
-            onStopAgent={(id) => onStop(id, true)}
-            onStopSession={onStop}
+          <HealthPanel sessions={liveChats} sleep={sleep}
+            inboxAskId={inboxAskPortal?.sessionId} onOpenInbox={onOpenInbox}
+            monoViewId={monoViewId} onFocusPane={onFocusPane} onOpenChat={onOpenApprovalSession}
+            onNavigate={() => {
+              setFilePickerOpen(false);
+              setSettingsOpen(false);
+              setComposerFocusToken((token) => token + 1);
+            }}
+          />
+          <MachineHealthNotices
+            store={sessionState} sleep={sleep}
+            onStop={onStop} onOpenChat={onOpenApprovalSession}
+            onOpenSettings={openSettings} onShowAsk={setMemoryAsk}
             onPressureChange={transcriptPool.setResourcePressure}
             chipHost={pressureChipHost}
             insetChip={insetLayout}
@@ -17453,6 +17438,7 @@ function toTitleTab(
     startedOnPhone: !!focused && hostChatOf(focused)?.startedOn === "phone",
     more,
     sessionCount: tabSessions.length,
+    sessionIds: tabSessions.map((session) => session.id),
     harnesses,
     busyHarnesses,
     waitingHarnesses: waitingHarnesses(

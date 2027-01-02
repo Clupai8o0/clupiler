@@ -1,13 +1,26 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { powerTimer } from "../../power/model/powerTimers";
 import { runpodWatch } from "./runpodApi";
-import { refreshRunpod } from "./runpodStore";
+import { refreshRunpod, type RunpodView } from "./runpodStore";
 import { isOn, runRate } from "./runpodProgress";
 import type {
   RunpodAsk, RunpodGpuChoice, RunpodPhase, RunpodQuote, RunpodRun, RunpodSnapshot,
 } from "./runpodApi";
 
 export { isOn };
+
+/** What is wrong outside any one run: Runpod's file can't be read, or an old model is stuck in the menu. */
+export function runpodTrouble({ error, menuProblems }: RunpodView): string | null {
+  if (error) {
+    return error;
+  }
+  for (const [key, problem] of menuProblems) {
+    if (key === "storage" || key.startsWith("remove:")) {
+      return `Couldn't tidy the model menu. ${problem}`;
+    }
+  }
+  return null;
+}
 
 export function money(usd: number) {
   return `$${usd.toFixed(2)}`;

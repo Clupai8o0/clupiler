@@ -1173,6 +1173,276 @@ it.each(["message", "plan build"])("consumes the saved notes and bar on the next
   }
 }, 30_000);
 
+it("does not restart the chat after Stop during project resolution", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  const props = () => pane.mock.lastCall![0];
+  let finish!: (value: { path: string; identity: string }) => void;
+  const waiting = new Promise<{ path: string; identity: string }>((resolve) => { finish = resolve; });
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => { props().onSubmit(chat.id, "next", []); });
+      await act(async () => { props().onStop(chat.id); });
+      await act(async () => { finish({ path: chat.cwd, identity: "repo" }); });
+      expect(harness).not.toHaveBeenCalled();
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return waiting;
+      }
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "session_checkpoint_finish_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+  }
+}, 30_000);
+
+it.each(["project check", "provider startup"])("keeps the memory note if Stop lands during the %s", async (phase) => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  const note = { kind: "memory" as const, memoryBytes: 9 * 1024 ** 3, capBytes: 8 * 1024 ** 3 };
+  chat.pendingRewindNotes = [note];
+  const props = () => pane.mock.lastCall![0];
+  let finish!: () => void;
+  const waiting = new Promise<void>((resolve) => { finish = resolve; });
+  const wall = vi.spyOn(await import("../integrations/harness/core/projectWall"), "checkProjectWall")
+    .mockReturnValue(phase === "project check" ? waiting : Promise.resolve());
+  let provider: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    await withWorkspace([chat], async () => {
+      provider = vi.spyOn(getHarness("claude")!, "sendTurn").mockReturnValue(waiting);
+      await act(async () => { props().onSubmit(chat.id, "next", []); });
+      expect(wall).toHaveBeenCalled();
+      expect(provider).toHaveBeenCalledTimes(phase === "project check" ? 0 : 1);
+      await act(async () => { props().onStop(chat.id); });
+      await act(async () => { finish(); });
+      expect(props().sessions.find((s) => s.id === chat.id)?.pendingRewindNotes)
+        .toMatchObject([note]);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "session_checkpoint_finish_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    finish();
+    wall.mockRestore();
+    provider?.mockRestore();
+  }
+}, 30_000);
+
+it.each(["lookup", "send"])("recovers an edited message stopped during %s after the provider rewound it", async (phase) => {
+  const chat = newSession("codex", "~");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one", providerTurnId: "t1" }];
+  const props = () => pane.mock.lastCall![0];
+  let finish!: (value: string) => void;
+  const waiting = new Promise<string>((resolve) => { finish = resolve; });
+  const provider = await import("../integrations/harness");
+  const supports = vi.spyOn(provider, "canRewindHarnessLastTurn").mockReturnValue(true);
+  const rewind = vi.spyOn(provider, "rewindHarnessLastTurn").mockResolvedValue({ submitted: false });
+  const harness = vi.spyOn(provider, "sendHarnessTurn").mockImplementation(async () => { await waiting; });
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => { expect(props().onSubmit(chat.id, "/operator changed", [], { resendEdited: true })).toBe(true); });
+      expect(rewind).toHaveBeenCalled();
+      expect(harness).toHaveBeenCalledTimes(phase === "lookup" ? 0 : 1);
+      await act(async () => { props().onStop(chat.id); });
+      await act(async () => { finish("app"); });
+      expect(props().sessions.find((s) => s.id === chat.id)?.blocks.some((block) => block.text === "changed"))
+        .toBe(false);
+      expect(props().sessions.find((s) => s.id === chat.id)?.blocks.some((block) => block.id === "first"))
+        .toBe(false);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "app_cli_path") {
+        return phase === "lookup" ? waiting : "app";
+      }
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "session_checkpoint_finish_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    finish("app");
+    supports.mockRestore();
+    rewind.mockRestore();
+    harness.mockRestore();
+  }
+}, 30_000);
+
+it.each(["files", "prompt", "dismiss"])("keeps the correct memory note after preparation (%s)", async (phase) => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  const note = { kind: "memory" as const, memoryBytes: 9 * 1024 ** 3, capBytes: 8 * 1024 ** 3 };
+  chat.pendingRewindNotes = [note];
+  chat.codeRewind = { undoId: "latest", messageNumber: 1, files: 1 };
+  const props = () => pane.mock.lastCall![0];
+  let finish!: () => void;
+  const waiting = new Promise<void>((resolve) => { finish = resolve; });
+  const prepare = phase === "files"
+    ? vi.spyOn(await import("../features/sessions/model/attachments"), "prepareAttachments")
+        .mockImplementationOnce(async (files) => { await waiting; return files; })
+    : vi.spyOn(await import("../features/sessions/model/promptPreparation"), "preparePrompt")
+        .mockImplementationOnce(async (text) => { await waiting; return text; });
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => {
+        props().onSubmit(chat.id, "next", []);
+      });
+      expect(prepare).toHaveBeenCalled();
+      if (phase === "dismiss") {
+        await act(async () => { props().onDismissRewind!(chat.id); });
+        await act(async () => { finish(); });
+        expect(harness.mock.lastCall?.[0].text).toContain("Clupiler stopped this chat");
+        expect(props().sessions.find((s) => s.id === chat.id)?.pendingRewindNotes).toBeUndefined();
+        return;
+      }
+      await act(async () => { props().onStop(chat.id); });
+      await act(async () => { finish(); });
+      expect(harness).not.toHaveBeenCalled();
+      expect(props().sessions.find((s) => s.id === chat.id)?.pendingRewindNotes).toEqual([note]);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "session_checkpoint_finish_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    finish();
+    prepare.mockRestore();
+    harness.mockRestore();
+  }
+}, 30_000);
+
+it("keeps a chat idle until its memory stop finishes before starting the next message", async () => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  const props = () => pane.mock.lastCall![0];
+  let finish!: () => void;
+  const stopping = new Promise<void>((resolve) => { finish = resolve; });
+  const pending = vi.spyOn(await import("../features/machineHealth/model/breakerLoop"), "pendingBreakerTrip")
+    .mockReturnValueOnce(stopping);
+  const file = { id: "f", name: "a.txt", kind: "file" as const, mimeType: "text/plain", size: 8 };
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => {
+        props().onSubmit(chat.id, "next", [file]);
+        props().onResumeQueue(chat.id);
+      });
+      const waiting = props().sessions.find((s) => s.id === chat.id)!;
+      expect(waiting.busy).toBeFalsy();
+      expect(waiting.queuedMessages?.[0]).toMatchObject({ text: "next", attachments: [file] });
+      expect(harness).not.toHaveBeenCalled();
+      await act(async () => { finish(); });
+      expect(harness.mock.lastCall?.[0].text).toContain("next");
+      expect(harness.mock.lastCall?.[0].attachments).toEqual([file]);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "session_checkpoint_begin_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    finish();
+    pending.mockRestore();
+    harness.mockRestore();
+  }
+}, 30_000);
+
+it.each(["repair", "sign-in"])("keeps the memory explanation through a %s turn", async (kind) => {
+  const chat = newSession("claude", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  const note = { kind: "memory" as const, memoryBytes: 9 * 1024 ** 3, capBytes: 8 * 1024 ** 3 };
+  chat.pendingRewindNotes = [note];
+  const props = () => pane.mock.lastCall![0];
+  const catalog = vi.spyOn(await import("../features/orchestration/model/orchestrationCatalog"), "discoverOrchestrationSettings")
+    .mockResolvedValue({ choices: [], maxWorkers: 2 });
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(async ({ onEvent }) => {
+      if (kind === "repair") {
+        return new Promise<void>(() => {});
+      }
+      onEvent({ type: "message.delta", text: "Authentication required" });
+      onEvent({ type: "message.completed" });
+    });
+  try {
+    await withWorkspace([chat], async () => {
+      const retry = { intent: "orchestrate" as const, orchestrationRetry: { response: "bad proposal" } };
+      await act(async () => {
+        props().onSubmit(chat.id, "next", [], kind === "repair" ? retry : undefined);
+      });
+      expect(harness.mock.lastCall?.[0].text).toContain("Clupiler stopped this chat");
+      if (kind === "sign-in") {
+        expect(props().sessions.find((s) => s.id === chat.id)?.pendingRewindNotes)
+          .toEqual([{ ...note, maybeHeard: true }]);
+      }
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "session_checkpoint_begin_turn" || cmd === "session_checkpoint_finish_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    catalog.mockRestore();
+    harness.mockRestore();
+  }
+}, 30_000);
+
+it("keeps a memory stop for the next ordinary prompt when an OMP command wakes the chat", async () => {
+  const chat = newSession("omp", "/repo");
+  chat.workspaceMode = "current";
+  chat.blocks = [{ id: "first", role: "user", text: "one" }];
+  chat.pendingRewindNotes = [{ kind: "memory", memoryBytes: 9 * 1024 ** 3, capBytes: 8 * 1024 ** 3 }];
+  const props = () => pane.mock.lastCall![0];
+  const harness = vi.spyOn(await import("../integrations/harness"), "sendHarnessTurn")
+    .mockImplementation(() => new Promise(() => {}));
+  try {
+    await withWorkspace([chat], async () => {
+      await act(async () => props().onSubmit(chat.id, "/workflow run", []));
+      expect(harness.mock.lastCall?.[0].text).toBe("/workflow run");
+      expect(props().sessions.find((s) => s.id === chat.id)?.pendingRewindNotes).toEqual(chat.pendingRewindNotes);
+    }, [], (cmd) => {
+      if (cmd === "resolve_project_location") {
+        return { path: chat.cwd, identity: "repo" };
+      }
+      if (cmd === "session_checkpoint_begin_turn") {
+        return;
+      }
+      return new Promise(() => {});
+    });
+  } finally {
+    harness.mockRestore();
+  }
+}, 30_000);
+
 it("queues a note for the agent when an undo is refused, and still shows the refusal", async () => {
   const chat = newSession("codex", "/repo");
   chat.worktreeCwd = "/work";

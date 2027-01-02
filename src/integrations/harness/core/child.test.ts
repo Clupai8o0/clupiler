@@ -56,6 +56,65 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("retries a refused numbered kill after the adapter dropped its mapping", async () => {
+  const child = await loadChild();
+  installResolvedListeners();
+  const release = await child.acquireHarnessBridge();
+  try {
+    mocks.invoke.mockResolvedValueOnce(42).mockRejectedValueOnce(new Error("busy"));
+    await child.spawnChild("chat#0", "fake", [], "/repo");
+    await expect(child.killChild("chat#0")).rejects.toThrow("busy");
+    const stopped = child.stopAndWaitForSessionExit("chat", async () => {});
+    await flush();
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "chat#0", pid: 42, code: null, treeExited: true } as never,
+    });
+    await stopped;
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "harness_kill")).toHaveLength(2);
+  } finally {
+    release();
+  }
+});
+
+it("lists only live agent keys in this window, including numbered starts", async () => {
+  const child = await loadChild();
+  installResolvedListeners();
+  const release = await child.acquireHarnessBridge();
+  try {
+    mocks.invoke.mockResolvedValueOnce(81).mockResolvedValueOnce(82).mockResolvedValueOnce(83);
+    await child.spawnChild("monocode-helper", "helper", [], "/tmp");
+    await child.spawnChild("chat", "agent", [], "/tmp");
+    await child.spawnChild("other#2", "agent", [], "/tmp");
+    expect(child.liveAgentKeys()).toEqual(["chat", "other#2"]);
+    await child.killChild("chat");
+    expect(child.liveAgentKeys()).toEqual(["other#2"]);
+  } finally {
+    release();
+  }
+});
+
+it.each(["still running", "exited", "replaced"])("tracks a refused stop only while its pid survives (%s)", async (outcome) => {
+  const child = await loadChild();
+  installResolvedListeners();
+  const release = await child.acquireHarnessBridge();
+  try {
+    const stop = deferred<void>();
+    mocks.invoke.mockResolvedValueOnce(81).mockReturnValueOnce(stop.promise).mockResolvedValueOnce(82);
+    await child.spawnChild("chat", "agent", [], "/tmp");
+    const killed = child.killChild("chat");
+    if (outcome === "exited") {
+      mocks.handlers.get("harness-exit")!({ payload: { sessionId: "chat", pid: 81, treeExited: true } as never });
+    } else if (outcome === "replaced") {
+      await child.spawnChild("chat", "agent", [], "/tmp");
+    }
+    stop.reject(new Error("refused"));
+    await expect(killed).rejects.toThrow("refused");
+    expect(child.pidForSession("chat")).toBe(outcome === "exited" ? undefined : outcome === "replaced" ? 82 : 81);
+  } finally {
+    release();
+  }
+});
+
 describe("isCurrentChildExit", () => {
   it("matches only the live child's pid", async () => {
     installResolvedListeners();

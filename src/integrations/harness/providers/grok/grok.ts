@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -6,7 +7,6 @@ import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
   killChild,
   resolveGrokBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -107,7 +107,7 @@ export async function sendGrokTurn(input: SendTurnInput): Promise<void> {
   const start = beginStart(input.sessionId);
   let live: Live | null;
   try {
-    live = await ensureLive(input, start);
+    live = await startForTurn(input, ensureLive(input, start));
   } catch (error) {
     endStart(input.sessionId, start);
     cancelledThreads.delete(input.sessionId);
@@ -156,7 +156,7 @@ export async function compactGrokContext(
     // A Stop while Grok is still starting ends the compaction, as it ends a send.
     const start = beginStart(input.sessionId);
     try {
-      live = (await ensureLive(input, start)) ?? undefined;
+      live = (await startForTurn(input, ensureLive(input, start))) ?? undefined;
     } catch (error) {
       cancelledThreads.delete(input.sessionId);
       if (start.stopped) return;
@@ -164,7 +164,7 @@ export async function compactGrokContext(
     } finally {
       endStart(input.sessionId, start);
     }
-    if (start.stopped) {
+    if (start.stopped || !live) {
       cancelledThreads.delete(input.sessionId);
       return;
     }
@@ -215,7 +215,9 @@ export function respondGrokQuestion(
 export async function cancelGrokTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    if (!cancelWaitingStart(sessionId)) {
+      cancelledThreads.add(sessionId);
+    }
     return;
   }
   live.cancelled = true;
@@ -228,6 +230,11 @@ export async function cancelGrokTurn(sessionId: string): Promise<void> {
     .notify("session/cancel", { sessionId: live.acpSessionId })
     .catch(() => undefined);
   live.acp.rejectPending(new Error("cancelled"));
+}
+
+/** A message the app dropped leaves a stale Stop. A send already starting still needs it. */
+export function forgetGrokEarlyStop(sessionId: string): void {
+  if (!startingByThread.has(sessionId)) cancelledThreads.delete(sessionId);
 }
 
 export async function stopGrokSession(sessionId: string): Promise<void> {
@@ -299,7 +306,9 @@ async function ensureLive(
   }
 
   const { path } = await resolveGrokBinary();
-  if (stopped()) return null;
+  if (stopped() || cancelledThreads.has(input.sessionId)) {
+    return null;
+  }
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
   const abortStart = async (): Promise<null> => {
@@ -355,7 +364,8 @@ async function ensureLive(
   );
 
   if (start) start.acp = acp;
-  await spawnChild(
+  await spawnForTurn(
+    input,
     input.sessionId,
     path,
     grokSpawnArgs({
