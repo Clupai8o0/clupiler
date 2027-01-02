@@ -124,6 +124,17 @@ describe("a chat's notes tray", () => {
     expect(setViewedFiles("s1", { "a.ts": "1abcdefg" })).toBe(true);
   });
 
+  it("hands back the same list for every chat that is being watched, however many there are", () => {
+    const chats = Array.from({ length: 40 }, (_, i) => `chat-${i}`);
+    const stops = chats.map((chat) => {
+      addTrayNote(chat, page, "a note");
+      return subscribeReview(chat, () => undefined);
+    });
+    const first = chats.map((chat) => trayNotes(chat));
+    chats.forEach((chat, i) => expect(trayNotes(chat)).toBe(first[i]));
+    stops.forEach((stop) => stop());
+  });
+
   it("drops only the notes that were sent, so one added meanwhile stays", () => {
     const a = addTrayNote("s1", line, "a")!;
     const b = addTrayNote("s1", page, "b")!;

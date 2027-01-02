@@ -20,6 +20,8 @@ import { isViewed, sanitizeViewed, type ViewedFiles } from "./viewedFiles";
 const cache = new Map<string, { raw: string; tray: SavedReview }>();
 /** A deleted chat is never read again, so its entry would otherwise stay for good. */
 const MAX_CACHED_TRAYS = 32;
+/** Chats with a listener: each must get the same list back while nothing changes. */
+const watched = new Map<string, number>();
 
 function read(chatId: string): SavedReview {
   const raw = savedReview(chatId);
@@ -35,7 +37,12 @@ function read(chatId: string): SavedReview {
   cache.delete(chatId);
   cache.set(chatId, { raw, tray });
   if (cache.size > MAX_CACHED_TRAYS) {
-    cache.delete(cache.keys().next().value as string);
+    for (const id of cache.keys()) {
+      if (id !== chatId && !watched.has(id)) {
+        cache.delete(id);
+        break;
+      }
+    }
   }
   return tray;
 }
@@ -110,5 +117,20 @@ export function setViewedFiles(chatId: string, viewed: ViewedFiles): boolean {
 }
 
 export function subscribeReview(chatId: string, listener: () => void): () => void {
-  return subscribeDraftReview(chatId, listener);
+  watched.set(chatId, (watched.get(chatId) ?? 0) + 1);
+  const stop = subscribeDraftReview(chatId, listener);
+  let stopped = false;
+  return () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    stop();
+    const left = (watched.get(chatId) ?? 1) - 1;
+    if (left > 0) {
+      watched.set(chatId, left);
+    } else {
+      watched.delete(chatId);
+    }
+  };
 }

@@ -690,7 +690,9 @@ export function savedDraftRevision(key: string): number {
 
 /** The chat's review notes as this window holds them (its own, for a chat another window runs). */
 export function savedReview(key: string): string | undefined {
-  return savedDraft(key)?.review;
+  // Never through `savedDraft`: that read can save what was typed here, and a
+  // look at the notes (a render, a listener) must leave the typed text where it is.
+  return heldReview(key);
 }
 
 export function saveReview(key: string, review: string | undefined): void {
@@ -740,10 +742,14 @@ export function subscribeDraftReview(key: string, listener: () => void): () => v
   };
 }
 
-/** Reading for a listener must not write, as `savedDraft` can. */
 function heldReview(key: string): string | undefined {
   const typed = viewerDrafts.get(key);
-  return (viewsChat(key) || typed ? typed : draftMemory.get(key))?.review;
+  if (viewsChat(key)) return typed?.review;
+  if (!typed) return draftMemory.get(key)?.review;
+  if (!runsChat(key)) return typed.review;
+  // The chat became this window's and its text has not been read since: the
+  // notes are the ones that read will save, this window's joined with the owner's.
+  return mergeReviews(typed.review, draftMemory.get(key)?.review, draftTextFits);
 }
 
 /** Set while a read is saving what was typed here: a read must not call a listener. */
@@ -839,7 +845,11 @@ function saveTyped(key: string, typed: SavedDraft): void {
     saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
     return;
   }
-  viewerDrafts.set(key, movedOnto(typed, viewerDrafts.get(key)));
+  // Notes alone must not stand in front of the text saved for a chat that is
+  // closed here: they wait together with that text.
+  const kept = viewerDrafts.get(key) ??
+    (nothingTyped(typed) && !viewsChat(key) ? draftMemory.get(key) : undefined);
+  viewerDrafts.set(key, movedOnto(typed, kept));
   reviewChanged(key);
 }
 
@@ -907,6 +917,13 @@ export function hasSavedChatState(key: string): boolean {
 }
 
 export function moveDraft(from: string, to: string): void {
+  moveDraftRows(from, to);
+  // Told last: a listener that writes in answer must not be overwritten by the move's own write.
+  reviewChanged(from);
+  reviewChanged(to);
+}
+
+function moveDraftRows(from: string, to: string): void {
   changed(draftTable, from);
   changed(draftTable, to);
   const typed = viewerDrafts.get(from);
@@ -915,21 +932,18 @@ export function moveDraft(from: string, to: string): void {
     // and moves as such. The chat's saved text is that window's and stays.
     viewerDrafts.delete(from);
     if (typed) saveTyped(to, typed);
-    reviewChanged(from);
     return;
   }
   // Typed here before the chat became this window's: it goes on as its text.
   if (typed) savedDraft(from);
   const moving = draftMemory.get(from);
   draftMemory.delete(from);
-  reviewChanged(from);
   if (!moving || draftEmpty(moving)) {
     request(draftTable, from, undefined);
     return;
   }
   const draft = movedOnto(moving, draftMemory.get(to));
   draftMemory.set(to, draft);
-  reviewChanged(to);
   // The files stay where they were stored: the moved row still points at them.
   const paths = attachmentPaths.get(from);
   if (paths) {

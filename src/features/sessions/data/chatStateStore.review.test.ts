@@ -114,6 +114,51 @@ describe("notes and typed text in one row", () => {
     expect(ownerListeners.size).toBe(0);
   });
 
+  it("tells a listener of the owner's notes at once when something was typed here, and reading them writes nothing", async () => {
+    rows.set("s1", { text: "", attachmentsJson: "[]", review: saved(note("theirs", 1)) });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+    setComposerDraft("s1", "hello");
+    const seen: string[][] = [];
+    subscribeReview("s1", () => seen.push(bodies("s1")));
+
+    watched.delete("s1");
+    ownershipChanged();
+    expect(seen).toEqual([["theirs"]]);
+    // The takeover may still drop what this window held of the saved row:
+    // what was typed here must not have moved into it by being looked at.
+    expect(typedInThisWindow("s1")).toBe(true);
+    expect(getComposerDraft("s1")).toBe("hello");
+  });
+
+  it("keeps what a listener wrote in answer to a move", async () => {
+    addTrayNote("s1", page, "from the first chat");
+    addTrayNote("s2", page, "from the second chat");
+    let once = true;
+    subscribeReview("s2", () => {
+      if (once) {
+        once = false;
+        setComposerDraft("s2", "typed in answer");
+      }
+    });
+    moveComposerDraft("s1", "s2");
+    await flushChatState();
+    expect(rows.get("s2")?.text).toBe("typed in answer");
+    expect(rows.has("s1")).toBe(false);
+  });
+
+  it("leaves the saved text of a chat that is closed here alone when only notes move onto it", async () => {
+    rows.set("s2", { text: "saved words", attachmentsJson: "[]" });
+    await refreshSavedChatState("s2");
+    closed.add("s2");
+    watched.add("s1");
+    addTrayNote("s1", page, "made while looking");
+
+    moveComposerDraft("s1", "s2");
+    expect(getComposerDraft("s2")).toBe("saved words");
+    expect(bodies("s2")).toEqual(["made while looking"]);
+  });
+
   it("does not count a note as typing when a listener ticks a file in answer", () => {
     setComposerDraft("s1", "typed");
     const before = savedDraftRevision("s1");
@@ -196,8 +241,11 @@ describe("a chat another window runs", () => {
 
     watched.delete("s1");
     expect(bodies("s1")).toEqual(["made here", "owner's"]);
+    // Looking at the notes saves nothing; the composer's read of the text does.
     await flushChatState();
+    expect(rows.get("s1")!.review).toBe(saved(note("n1", 1, "owner's")));
     expect(getComposerDraft("s1")).toBe("theirs");
+    await flushChatState();
     expect(JSON.parse(rows.get("s1")!.review!).notes).toHaveLength(2);
   });
 
@@ -210,7 +258,8 @@ describe("a chat another window runs", () => {
     const stop = subscribeReview("s1", told);
 
     watched.delete("s1");
-    trayNotes("s1");
+    // The composer's read saves what was made here: the one read that writes.
+    getComposerDraft("s1");
     expect(told).not.toHaveBeenCalled();
     await Promise.resolve();
     expect(told).toHaveBeenCalledOnce();
