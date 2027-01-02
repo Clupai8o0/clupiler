@@ -260,7 +260,7 @@ describe("runpod agent actions", () => {
     const switched = deps({ state: async () => ({ ...snapshot, balanceUsd: null }) });
     expect(await handleRunpodAction("runpod.status", {}, switched)).toMatchObject(unknown);
     const old = deps({ state: async () => ({ ...snapshot, unknownAt: snapshot.now - 121 }) });
-    expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null });
+    expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null, unknownPods: null });
     const unpriced = { ...snapshot, unknown: [{ id: "u", name: "new", status: "RUNNING", costHour: 0 }] };
     const unconfirmed = { ...snapshot, run: { ...snapshot.run!, phase: "starting" as const,
       pods: [{ ...snapshot.run!.pods[0], id: null, endedAt: null }] } };

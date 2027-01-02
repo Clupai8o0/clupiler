@@ -158,13 +158,14 @@ async function balance(deps: RunpodAgentDeps, extraHour = 0) {
   const running = snapshot.unknown.filter((pod) => pod.status === "RUNNING");
   const hour = (run ? runRate(run) : 0) + running.reduce((sum, pod) => sum + pod.costHour, 0) + extraHour;
   // A pod Runpod hasn't confirmed, or one without a price, may cost anything.
-  const known = balanceUsd !== null && snapshot.now - snapshot.unknownAt <= 120 &&
+  const podsKnown = snapshot.now - snapshot.unknownAt <= 120;
+  const known = balanceUsd !== null && podsKnown &&
     !run?.pods.some((pod) => pod.endedAt === null && !pod.id) && running.every((pod) => pod.costHour > 0);
-  return { snapshot, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
+  return { snapshot, podsKnown, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
 }
 
 async function status(deps: RunpodAgentDeps) {
-  const { snapshot, money } = await balance(deps);
+  const { snapshot, podsKnown, money } = await balance(deps);
   const run = snapshot.run;
   const quote = run?.quote ?? snapshot.quote;
   const progress = run && runProgress(run, snapshot.now);
@@ -180,7 +181,7 @@ async function status(deps: RunpodAgentDeps) {
     setups: snapshot.setups.map(({ id, name, model, temporary, limitUsd }) =>
       ({ id, name, model, temporary: !!temporary, limitUsd })),
     storedModels: [...new Set(stored)],
-    unknownPods: snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })),
+    unknownPods: podsKnown ? snapshot.unknown.map(({ name, status, costHour }) => ({ name, status, costHour })) : null,
     phase: run?.phase ?? null,
     note: run?.note ?? snapshot.problem ?? null,
     spent: run?.spentUsd ?? 0,
