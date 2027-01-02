@@ -23,8 +23,7 @@
     { "do": "expect", "selector": "[data-session-card] [aria-label=\"Asleep. The next message wakes it.\"]" },
     { "do": "snapshot", "name": "01-asleep" },
     { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:reply]] after-sleep" },
-    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
-    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: after-sleep", "timeout": 20000 },
+    { "do": "measure", "name": "wake", "timeout": 2000, "action": { "do": "press", "selector": "textarea.composer-field", "key": "Enter" }, "in": "[data-transcript-content]", "text": "You said: after-sleep" },
     { "do": "expectNot", "selector": "[aria-label=\"Asleep. The next message wakes it.\"]" },
     { "do": "snapshot", "name": "02-awake" },
     { "do": "quit" }

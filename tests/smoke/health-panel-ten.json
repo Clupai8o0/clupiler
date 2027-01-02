@@ -62,7 +62,7 @@
     { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
     { "do": "waitFor", "in": "[data-transcript-content]", "text": "Holding 240 MB", "timeout": 12000 },
     { "do": "measure", "name": "panel-open", "timeout": 150, "action": { "do": "press", "key": "Meta+Shift+e" }, "selector": ".health-panel" },
-    { "do": "waitFor", "selector": ".health-panel [data-health-chat][data-memory-bytes]:nth-child(10)", "timeout": 15000 },
+    { "do": "waitFor", "selector": ".health-panel [data-health-chat][data-memory-bytes]:nth-child(10)", "timeout": 1000 },
     { "do": "processMemory", "name": "panel-ten" },
     { "do": "snapshot", "name": "panel-ten" },
     { "do": "click", "selector": ".health-panel [data-health-chat]:first-child [data-health-sleep]" },
