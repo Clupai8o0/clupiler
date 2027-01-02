@@ -11,6 +11,9 @@ import {
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { powerClock, powerInterval } from "../../power/model/powerMode";
 import { formatCpu, formatMemoryBytes } from "../../machineHealth/model/formatUsage";
+import { chatIdOfChild } from "../../machineHealth/model/healthRows";
+import type { SleepChatDeps } from "../../machineHealth/model/sleepChat";
+import { PressureSleepButton } from "../../machineHealth/ui/PressureSleepButton";
 import { Modal } from "../../../shared/ui/Modal";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
@@ -64,6 +67,7 @@ type CloseIdleResult = {
 };
 type Props = {
   sessions: RefObject<Session[]>;
+  sleep?: SleepChatDeps;
   onStopAgent: (id: string) => void | Promise<unknown>;
   onStopSession: (id: string) => void | Promise<unknown>;
   onPressureChange?: (active: boolean) => void;
@@ -76,6 +80,7 @@ type Props = {
 /** Local subscriptions keep resource sampling out of the workspace render loop. */
 export function ResourcePressureNotice({
   sessions,
+  sleep,
   onStopAgent,
   onStopSession,
   onPressureChange,
@@ -206,7 +211,9 @@ export function ResourcePressureNotice({
       ]);
       if (!alive) return;
       if (procResult.status === "fulfilled") {
-        const rows = procResult.value;
+        const rows = procResult.value.map((row) => ({
+          ...row, sessionId: chatIdOfChild(row.sessionId),
+        }));
         // Keep controls under the pointer while CPU usage changes between polls.
         setProcesses((previous) => {
           const remaining = new Map(rows.map((row) => [row.identity, row]));
@@ -318,6 +325,15 @@ export function ResourcePressureNotice({
       setStopping(undefined);
     }
   };
+  const sleepButton = (id: string, title: string) => sleep && (
+    <PressureSleepButton
+      id={id}
+      title={title}
+      sleep={sleep}
+      disabled={!!stopping}
+      stopWork={stopWork}
+    />
+  );
   const closeIdle = async (
     key: string,
     targets: { pid: number; identity: string }[],
@@ -783,6 +799,7 @@ export function ResourcePressureNotice({
                             "Stop"
                           )}
                         </button>
+                        {!gone && item.kind === "session" && sleepButton(item.sessionId, title)}
                       </div>
                     );
                   })}
@@ -867,6 +884,7 @@ export function ResourcePressureNotice({
                               )}
                             </button>
                           ) : null}
+                          {session && sleepButton(id, title)}
                         </div>
                         <details className="group/processes ml-[34px] mt-0.5">
                           <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-content/45 hover:text-content/75 [&::-webkit-details-marker]:hidden">

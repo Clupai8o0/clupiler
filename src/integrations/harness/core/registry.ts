@@ -181,22 +181,26 @@ const sessionOperationTails = new Map<string, Promise<void>>();
 const sessionSteerTails = new Map<string, Promise<void>>();
 const activeTurnSessions = new Set<string>();
 const sleeping = new Set<string>();
+const parking = new Map<string, { harness: HarnessId; done: Promise<boolean> }>();
 const pendingStops = new Set<string>();
 const pendingSettings = new Map<string, number>();
 const parkWhenDone = new Map<string, () => void>();
 
 /** The send or compaction each chat is on, from before its checks until it ends. */
-type TurnStart = Pick<HarnessSessionInput, "sessionId" | "cwd" | "runtimeMode"> & { harness: HarnessId };
+type TurnStart = Pick<HarnessSessionInput, "sessionId" | "cwd" | "runtimeMode"> & {
+  harness: HarnessId;
+  onHeldBack?: () => void;
+};
 type SessionTurn = TurnStart & { stopped: boolean; handedOver?: boolean };
 const sessionTurns = new Map<string, SessionTurn>();
 const queuedTurns = new Set<SessionTurn>();
 
 /** Lets a Stop land while a turn is still being checked and has no child to stop. */
 function queueSessionTurn(
-  { sessionId, cwd, harness, runtimeMode }: TurnStart,
+  { sessionId, cwd, harness, runtimeMode, onHeldBack }: TurnStart,
   run: (turn: SessionTurn) => Promise<void>,
 ): Promise<void> {
-  const turn: SessionTurn = { stopped: false, sessionId, cwd, harness, runtimeMode };
+  const turn: SessionTurn = { stopped: false, sessionId, cwd, harness, runtimeMode, onHeldBack };
   queuedTurns.add(turn);
   // Stop can arrive before the first queued callback. Never replace a turn
   // already running with one waiting behind it.
@@ -214,9 +218,15 @@ function queueSessionTurn(
 
 function stopStartingTurn(sessionId: string): void {
   const turn = sessionTurns.get(sessionId);
-  if (turn) {
+  if (turn && !turn.stopped) {
     turn.stopped = true;
+    // Give unsent notes back before the next queued message starts.
+    turn.onHeldBack?.();
   }
+}
+
+export function stoppedTurnSettling(sessionId: string): boolean {
+  return sessionTurns.get(sessionId)?.stopped === true;
 }
 
 function queueSessionOperation<T>(
@@ -317,9 +327,13 @@ export function parkIdleHarnessSession(sessionId: string): boolean {
   if (!stopping) {
     return false;
   }
-  void stopping.catch(() => {
-    // An automatic stop has no caller to tell. Leave the chat awake.
-  });
+  parking.set(sessionId, { harness: idle.harness, done: stopping });
+  const clear = () => {
+    if (parking.get(sessionId)?.done === stopping) {
+      parking.delete(sessionId);
+    }
+  };
+  void stopping.then(clear, clear);
   return true;
 }
 
@@ -393,7 +407,7 @@ function limitAccess(original: RuntimeMode, latest?: RuntimeMode): RuntimeMode {
 }
 
 export function sendHarnessTurn(
-  input: SendTurnInput & { harness: HarnessId },
+  input: SendTurnInput & TurnStart,
   latestMode?: () => RuntimeMode | undefined,
 ) {
   return queueSessionTurn(input, async (turn) => {
@@ -436,6 +450,7 @@ export function sendHarnessTurn(
         appAccess,
         runtimeMode: turn.runtimeMode,
         onAccepted: () => {
+          turn.onHeldBack = undefined;
           input.onEvent({ type: "turn.ready" });
           input.onAccepted?.();
         },
@@ -762,6 +777,11 @@ async function stopForSleep(adapter: HarnessAdapter, sessionId: string, wasWarm:
 }
 
 export async function sleepHarnessSession(harness: HarnessId, sessionId: string): Promise<boolean> {
+  // The idle limit can start the same stop before the chat looks idle.
+  const parked = parking.get(sessionId);
+  if (parked?.harness === harness) {
+    return parked.done;
+  }
   return (await startSleep(harness, sessionId)) ?? false;
 }
 

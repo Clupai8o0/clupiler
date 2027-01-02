@@ -871,6 +871,7 @@ pub fn run() {
             chat_background::save_chat_background,
             resources::resource_usage,
             resources::resource_app_usage,
+            resources::resource_total_memory,
             resources::resource_processes,
             resources::resource_stop_tool,
             resources::resource_idle_sessions,

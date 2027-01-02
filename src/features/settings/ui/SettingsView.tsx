@@ -334,6 +334,9 @@ import {
   currentKeybindings,
   loadClaudeHooks,
   loadIdleAgentLimit,
+  BREAKER_OPTIONS,
+  loadBreakerSetting,
+  saveBreakerSetting,
   loadCloseToTray,
   loadCollapsedProjectRailMode,
   loadProjectRailSort,
@@ -3314,9 +3317,12 @@ function ProvidersPage({
   const [claudeHooks, setClaudeHooks] = useState(loadClaudeHooks);
   const [idleAgentLimit, setIdleAgentLimit] =
     useState<IdleAgentLimit>(loadIdleAgentLimit);
+  const [breaker, setBreaker] = useState(loadBreakerSetting);
+  const [breakerSaveFailed, setBreakerSaveFailed] = useState(false);
   useSyncedPreferences(() => {
     setClaudeHooks(loadClaudeHooks());
     setIdleAgentLimit(loadIdleAgentLimit());
+    setBreaker(loadBreakerSetting());
   });
 
   const onClaudeHooks = (next: boolean) => {
@@ -3357,6 +3363,31 @@ function ProvidersPage({
             }))}
             onChange={onIdleAgentLimit}
           />
+        </Row>
+        <Row
+          id="chat-memory-limit"
+          label="Stop a chat that uses too much memory"
+          description="Clupiler stops the chat and keeps it. Your next message wakes it."
+        >
+          <div className="[overflow-wrap:anywhere]">
+            <Segmented
+              label="Stop a chat that uses too much memory"
+              value={breaker}
+              options={BREAKER_OPTIONS}
+              onChange={(next) => {
+                const saved = saveBreakerSetting(next);
+                setBreakerSaveFailed(!saved);
+                if (saved) {
+                  setBreaker(next);
+                }
+              }}
+            />
+            {breakerSaveFailed && (
+              <p role="alert" className="mt-1 text-[12px] text-red-500 dark:text-red-400">
+                Couldn't save the memory limit. Try again.
+              </p>
+            )}
+          </div>
         </Row>
         <Row
           id="claude-hooks"

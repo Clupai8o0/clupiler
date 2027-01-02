@@ -1,6 +1,7 @@
 // Slot 3 contract: per-turn snapshots, turn diffs and code rewind.
 // Backed by `src-tauri/src/checkpoint/history.rs` and `checkpoint/rewind.rs`.
 import { invoke } from "@tauri-apps/api/core";
+import { breakerNote } from "../../machineHealth/model/breakerMessage";
 import {
   flushSessionCheckpoint,
   notifyReviewChanged,
@@ -213,7 +214,9 @@ export function keepRewindNotes(
     .filter(
       (note) =>
         !pending.some(
-          (other) => other.kind === note.kind && other.undoId === note.undoId,
+          (other) => note.kind === "memory"
+            ? other.kind === "memory"
+            : other.kind === note.kind && other.undoId === note.undoId,
         ),
     )
     .map((note): PendingRewindNote => ({ ...note, maybeHeard: true }));
@@ -245,14 +248,17 @@ export function afterUndoRefused(
 }
 
 export function takeRewindNotes(state: RewindState, text: string): string {
-  const notes = pendingRewindNotes(state).map(
-    ({ kind, messageNumber, reason }) =>
-      kind === "rewind"
-        ? rewindNote(messageNumber)
-        : kind === "undo"
-          ? undoRewindNote(messageNumber)
-          : undoRefusedNote(messageNumber, reason ?? "no reason was given."),
-  );
+  const notes = pendingRewindNotes(state).map((note) => {
+    if (note.kind === "memory") {
+      return `[Note from Clupiler: ${breakerNote(note)}]`;
+    }
+    const { kind, messageNumber, reason } = note;
+    return kind === "rewind"
+      ? rewindNote(messageNumber)
+      : kind === "undo"
+        ? undoRewindNote(messageNumber)
+        : undoRefusedNote(messageNumber, reason ?? "no reason was given.");
+  });
   return [...notes, text].join("\n\n");
 }
 

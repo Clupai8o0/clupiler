@@ -255,6 +255,35 @@ pub async fn resource_app_usage() -> Result<Option<AppUsage>, String> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn parse_memsize(bytes: &[u8]) -> Option<u64> {
+    std::str::from_utf8(bytes).ok()?.trim().parse().ok().filter(|size| *size > 0)
+}
+
+// Reading resource_usage would also reset the pressure notice's CPU sample.
+#[tauri::command]
+pub async fn resource_total_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        static TOTAL: OnceLock<u64> = OnceLock::new();
+        if let Some(total) = TOTAL.get() {
+            return Some(*total);
+        }
+        let total = crate::background_work::read(|| {
+            let output = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            parse_memsize(&output.stdout)
+        }).await.ok()??;
+        Some(*TOTAL.get_or_init(|| total))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 fn system_usage() -> ResourceUsage {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -1499,6 +1528,14 @@ mod tests {
         let bytes = row["memoryBytes"].as_u64().unwrap();
         assert!(bytes > 0 && bytes % 1024 == 0);
         assert!(row["cpuPercent"].as_f64().unwrap() >= 0.0);
+    }
+
+    #[test]
+    fn parses_total_memory_in_bytes() {
+        assert_eq!(parse_memsize(b"17179869184\n"), Some(16_u64 << 30));
+        assert_eq!(parse_memsize(b"0\n"), None);
+        assert_eq!(parse_memsize(b"-1"), None);
+        assert_eq!(parse_memsize(b"unknown"), None);
     }
 
     #[test]

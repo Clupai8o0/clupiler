@@ -1,0 +1,41 @@
+{
+  "name": "memory-notice",
+  "timeoutMs": 90000,
+  "project": { "git": true, "files": { "example.txt": "hello\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.powerMode": "never"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "textarea.composer-field" },
+    { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:memory mb=300 secs=180]]" },
+    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Holding 300 MB", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-session-select][aria-current=\"true\"]" },
+    { "do": "press", "selector": "[data-session-select][aria-current=\"true\"]", "key": "F2" },
+    { "do": "waitFor", "selector": "[data-session-list] input:not([placeholder])" },
+    { "do": "type", "selector": "[data-session-list] input:not([placeholder])", "text": "Memory test" },
+    { "do": "press", "selector": "[data-session-list] input:not([placeholder])", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "Memory test" },
+    { "do": "pressure", "memoryPercent": 95 },
+    { "do": "waitFor", "selector": "[aria-label=\"High resource usage\"]", "timeout": 25000 },
+    { "do": "click", "selector": "[aria-label=\"High resource usage\"]" },
+    { "do": "waitFor", "in": "[data-resource-session]", "text": "Memory test" },
+    { "do": "expect", "in": "[data-resource-session]", "text": "Stop and sleep" },
+    { "do": "processMemory", "name": "holding" },
+    { "do": "snapshot", "name": "01-pressure" },
+    { "do": "click", "selector": "[data-resource-session] [aria-label=\"Stop and sleep Memory test\"]" },
+    { "do": "expectNot", "in": "[data-resource-session]", "text": "Memory test", "timeout": 25000 },
+    { "do": "click", "selector": "[role=\"dialog\"] [aria-label=\"Close\"]" },
+    { "do": "expect", "selector": "[data-title-tab-active] [aria-label=\"Asleep. The next message wakes it.\"]", "timeout": 20000 },
+    { "do": "processMemory", "name": "asleep" },
+    { "do": "pressure", "off": true },
+    { "do": "snapshot", "name": "02-asleep" },
+    { "do": "quit" }
+  ]
+}

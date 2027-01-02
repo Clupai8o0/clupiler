@@ -20,6 +20,11 @@ export function useSleepChatDeps(
         const chat = find(id);
         return !!chat && sessionWorking(chat, Date.now());
       },
+      // Outside models report activity separately and can outlive this agent.
+      hasAgentWork: (id) => {
+        const chat = find(id);
+        return !!chat?.busy || !!chat?.jobs?.length;
+      },
       stop: (id) => {
         // A runtime can show idle before its last attempt to stop the agent ends.
         const runtime = chatRuntime(id, find(id));

@@ -18,6 +18,7 @@ import {
   KEYBINDINGS,
   TAB_ANIMATIONS_ENABLED_DEFAULT,
   loadComposerRunner,
+  loadBreakerSetting,
   loadAutosave,
   loadCollapsedProjectRailMode,
   loadProjectRailSort,
@@ -36,6 +37,7 @@ import {
   loadTabAnimationsEnabled,
   NOTES_ENABLED_DEFAULT,
   saveComposerRunner,
+  saveBreakerSetting,
   saveAutosave,
   saveCollapsedProjectRailMode,
   saveProjectRailSort,
@@ -69,6 +71,22 @@ const FOLLOW_UP_BEHAVIOR_KEY = "monocode.followUpBehavior";
 const TAB_ANIMATIONS_KEY = "monocode.tabAnimationsEnabled";
 const COLLAPSED_PROJECT_RAIL_MODE_KEY = "monocode.collapsedProjectRailMode";
 const PROJECT_RAIL_SORT_KEY = "monocode.projectRailSort";
+
+describe("chat memory limit", () => {
+  beforeEach(mockLocalStorage);
+
+  it("defaults to half and ignores unknown values", () => {
+    expect(loadBreakerSetting()).toBe("half");
+    localStorage.setItem("monocode.breakerSetting", "all");
+    expect(loadBreakerSetting()).toBe("half");
+  });
+
+  it.each(["quarter", "half", "three-quarters", "off"] as const)("keeps %s", (value) => {
+    saveBreakerSetting(value);
+    expect(localStorage.getItem("monocode.breakerSetting")).toBe(value);
+    expect(loadBreakerSetting()).toBe(value);
+  });
+});
 
 describe("follow-up behavior setting", () => {
   beforeEach(mockLocalStorage);

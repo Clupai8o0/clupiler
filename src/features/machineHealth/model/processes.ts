@@ -8,3 +8,7 @@ export type AppUsage = { memoryBytes: number; cpuPercent: number };
 export function readAppUsage(): Promise<AppUsage | null> {
   return invoke<AppUsage | null>("resource_app_usage");
 }
+
+export function readTotalMemory(): Promise<number | null> {
+  return invoke<number | null>("resource_total_memory");
+}

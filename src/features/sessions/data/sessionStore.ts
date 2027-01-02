@@ -1654,6 +1654,13 @@ function sanitizeRewindNotes(value: unknown): PendingRewindNote[] | undefined {
   for (const note of value) {
     if (!note || typeof note !== "object") continue;
     const { kind, undoId, messageNumber, maybeHeard, reason } = note;
+    if (kind === "memory") {
+      const { memoryBytes, capBytes } = note;
+      if (Number.isFinite(memoryBytes) && Number.isFinite(capBytes) && memoryBytes > capBytes && capBytes > 0) {
+        notes.push({ kind, memoryBytes, capBytes, ...(maybeHeard === true ? { maybeHeard } : {}) });
+      }
+      continue;
+    }
     if (
       (kind === "rewind" || kind === "undo" || kind === "refused") &&
       typeof undoId === "string" &&
