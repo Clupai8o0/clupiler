@@ -224,6 +224,11 @@
       "timeout": 10000
     },
     {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f01.ts\"]:not([disabled])",
+      "timeout": 15000
+    },
+    {
       "do": "measure",
       "name": "viewed-tick",
       "text": "1/30 viewed",
@@ -290,6 +295,11 @@
     {
       "do": "expectNot",
       "text": "1/20 viewed",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f02.ts\"]:not([disabled])",
       "timeout": 15000
     },
     {

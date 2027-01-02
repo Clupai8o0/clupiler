@@ -144,6 +144,11 @@
       "name": "01-guide"
     },
     {
+      "do": "waitFor",
+      "selector": "[data-diff-viewed$=\"src/f2.ts\"]:not([disabled])",
+      "timeout": 15000
+    },
+    {
       "do": "click",
       "selector": "[data-diff-viewed$=\"src/f2.ts\"]"
     },
