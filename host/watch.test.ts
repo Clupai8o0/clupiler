@@ -452,6 +452,7 @@ describe("sessions.watch", () => {
         const stopped = await idle();
         const next = await stopped.restart();
         await next.stopSession(stopped.id);
+        expect(stopped.s.store.session(stopped.id).continueOnStart).toBeUndefined();
         next.continueCutOff();
         expect(stopped.prompts()).toEqual(["Work"]);
       });
@@ -491,7 +492,7 @@ describe("sessions.watch", () => {
         const broken = await idle();
         const save = broken.s.store.save.bind(broken.s.store);
         vi.spyOn(broken.s.store, "save").mockImplementation((value, event) => {
-          if ((event as { type: string }).type === "background.stopped") throw new Error("disk full");
+          if ((event as { type: string }).type.startsWith("background")) throw new Error("disk full");
           return save(value, event);
         });
         vi.spyOn(console, "error").mockImplementation(() => {});

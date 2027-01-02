@@ -9,7 +9,7 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
-import { backgroundStoppedNote, continuePrompt } from "../src/features/sessions/model/inFlight";
+import { BACKGROUND_CONTINUE_PROMPT, backgroundStoppedNote, CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
 import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
 import { acpHostProvider } from "../src/integrations/harness/providers/acp/acpAdapter";
 import { MISSING_AGENT } from "./process";
@@ -403,8 +403,8 @@ type ActiveTurn = {
   runId: string;
   /** The agent ended its turn; what is left is settling it. */
   sendEnded?: boolean;
-  /** The agent has the message. Woken turns have none to lose. */
-  accepted: boolean;
+  /** The agent had the message and ended it well. Woken turns have none to lose. */
+  delivered: boolean;
   /** What the host's stop cut off: work on a message, or a job's work after one. */
   cutShort?: "message" | "job";
   /** Continues what a background job would have woken the agent for. */
@@ -648,6 +648,7 @@ export class HostEngine {
     }
     const active = this.running.get(id);
     this.ownerStopped.add(id);
+    if (value.continueOnStart) this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
     if (value.status === "running" && value.runId) {
       this.command({ type: "cancel", commandId: randomUUID(), sessionId: id, runId: value.runId });
       if (active) {
@@ -1761,7 +1762,7 @@ export class HostEngine {
     const agent = addedAgent(session.harness);
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
-      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, accepted: providerStarted,
+      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, delivered: providerStarted,
       providerStart: providerStarted ? session.blocks.length : undefined, joined: [],
       acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
@@ -1815,30 +1816,27 @@ export class HostEngine {
               await provider.send({
                 ...input,
                 text: prepared,
-                onAccepted: () => {
-                  active.accepted = true;
-                  active.acceptingSteers = true;
-                },
+                onAccepted: () => { active.acceptingSteers = true; },
                 onTurnResult: result => {
                   // A failed write also ends the turn, with the message unsent.
-                  if (result.status === "completed") active.accepted = true;
+                  if (result.status === "completed") active.delivered = true;
                   onTurnResult(result);
                 },
                 attachments: prepareAttachments(attachments),
               });
-              active.accepted = true;
+              active.delivered = true;
             }
           }
         } catch (reason) {
           error = reason instanceof Error ? reason.message : String(reason);
         }
-        // A message that failed before it reached the agent must not free the jobs
-        // of a planning turn to edit.
-        if (typeof prompt === "string" && (intent === "plan" || active.accepted)) {
+        // A message that failed, maybe before it reached the agent, must not free
+        // the jobs of a planning turn to edit.
+        if (typeof prompt === "string" && (intent === "plan" || active.delivered)) {
           if (intent) this.intents.set(session.id, intent);
           else this.intents.delete(session.id);
         }
-        if (typeof prompt === "string" && active.accepted && !active.cancelled) this.ownerStopped.delete(session.id);
+        if (typeof prompt === "string" && active.delivered && !active.cancelled) this.ownerStopped.delete(session.id);
         // Stay running (also for stop, retire and delete) until no answer can
         // change the queue. Only the end of a turn starts the grace period.
         await this.finishSteers(active);
@@ -1892,7 +1890,7 @@ export class HostEngine {
             undefined,
             active.cancelled,
           );
-          if (continues) next.continueOnStart = this.continueMark(session.id, wake);
+          if (continues) next.continueOnStart = this.continueMark(active.cutShort === "message" ? intent : this.intents.get(session.id), wake);
           // A clean turn after an error or usage limit (a retry) shows the
           // provider works again, so it releases the queue that was held.
           const queue = next.session.queuedMessages;
@@ -2068,8 +2066,7 @@ export class HostEngine {
     return { ...value, status, session, unconfirmedSteers: undefined };
   }
 
-  private continueMark(id: string, wake?: HostWake): HostSession["continueOnStart"] {
-    const intent = this.intents.get(id);
+  private continueMark(intent?: "default" | "plan" | "build", wake?: HostWake): HostSession["continueOnStart"] {
     return { ...(intent ? { intent } : {}), ...(wake ? { wake } : {}) };
   }
 
@@ -2081,7 +2078,7 @@ export class HostEngine {
       if (!text || value.continueOnStart || value.status !== "idle" || !resumable(value) || this.ownerStopped.has(id)) return;
       this.save({
         ...value,
-        continueOnStart: this.continueMark(id, { held: value.session.queueStatus === "paused" }),
+        continueOnStart: this.continueMark(this.intents.get(id), { held: value.session.queueStatus === "paused" }),
         session: {
           ...value.session,
           blocks: [...value.session.blocks, { id: randomUUID(), role: "system", text, notice: "interrupt", streaming: false }],
@@ -2107,12 +2104,12 @@ export class HostEngine {
         const { intent, wake } = value.continueOnStart;
         // Off before the send: whatever happens next, it is tried once.
         this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
-        if (value.status === "running" || !resumable(value) || this.ownerStopped.has(id)) continue;
-        // The note picks the words; a draft after it does not hide it.
-        const text = continuePrompt({ ...value.session, blocks: value.session.blocks.filter((block) => !block.draft) });
+        if (value.status === "running" || !resumable(value)) continue;
         try {
           this.command({
-            type: "send", commandId: randomUUID(), sessionId: id, text, keepDraft: true,
+            type: "send", commandId: randomUUID(), sessionId: id, keepDraft: true,
+            // Only lost background work leaves a chat idle with a mark.
+            text: value.status === "idle" ? BACKGROUND_CONTINUE_PROMPT : CONTINUE_PROMPT,
             ...(intent ? { intent } : {}),
           });
           const active = this.running.get(id);
@@ -2134,7 +2131,7 @@ export class HostEngine {
     this.closeReason = reason;
     this.closing = true;
     for (const [id, active] of this.running) {
-      if (active.providerStart != null || (active.sendEnded && active.accepted)) {
+      if (active.providerStart != null || (active.sendEnded && active.delivered)) {
         // It can also wait for a job's question, or for a wake that joined it.
         if (this.hasBackgroundWork(id) || this.work.holdsTurn(id)) active.cutShort = "job";
       } else if (!active.sendEnded && !active.joined.length) {
@@ -2170,8 +2167,12 @@ export class HostEngine {
     await this.work.close();
     for (const id of activeWork) {
       this.clearReports(id);
-      // Invalidate revisions still held by a connected reader across a restart.
-      if (this.store.setRunning(id)) this.backgroundChanged(id);
+      try {
+        // Invalidate revisions still held by a connected reader across a restart.
+        if (this.store.setRunning(id)) this.backgroundChanged(id);
+      } catch (error) {
+        console.error("Could not save stopped background work:", error instanceof Error ? error.message : error);
+      }
     }
     await this.control.close();
     await copies;
