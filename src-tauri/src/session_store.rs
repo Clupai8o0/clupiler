@@ -667,6 +667,8 @@ pub struct ChatDraftRow {
     pub attachments_json: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -771,10 +773,18 @@ pub fn chat_draft_set(
     text: String,
     attachments_json: String,
     stash: Option<String>,
+    review: Option<String>,
 ) -> Result<(), String> {
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
     chat_state_is_this_windows(&app, &window, &key)?;
-    write_chat_draft(&conn, &key, &text, &attachments_json, stash.as_deref())
+    write_chat_draft(
+        &conn,
+        &key,
+        &text,
+        &attachments_json,
+        stash.as_deref(),
+        review.as_deref(),
+    )
 }
 
 #[tauri::command(async)]
@@ -816,7 +826,8 @@ fn chat_state_all_rows(
     let mut drafts = BTreeMap::new();
     let mut draft_json = Vec::new();
     {
-        let mut statement = conn.prepare("SELECT key, text, attachments_json, stash FROM chat_drafts")?;
+        let mut statement =
+            conn.prepare("SELECT key, text, attachments_json, stash, review FROM chat_drafts")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -824,6 +835,7 @@ fn chat_state_all_rows(
                     text: row.get(1)?,
                     attachments_json: row.get(2)?,
                     stash: row.get(3)?,
+                    review: row.get(4)?,
                 },
             ))
         })?;
@@ -860,13 +872,14 @@ fn chat_state_rows(conn: &Connection, key: &str) -> Result<ChatStateGet, String>
         .map_err(|e| e.to_string())?;
     let draft = conn
         .query_row(
-            "SELECT text, attachments_json, stash FROM chat_drafts WHERE key = ?1",
+            "SELECT text, attachments_json, stash, review FROM chat_drafts WHERE key = ?1",
             params![key],
             |row| {
                 Ok(ChatDraftRow {
                     text: row.get(0)?,
                     attachments_json: row.get(1)?,
                     stash: row.get(2)?,
+                    review: row.get(3)?,
                 })
             },
         )
@@ -911,10 +924,12 @@ fn write_chat_draft(
     text: &str,
     attachments_json: &str,
     stash: Option<&str>,
+    review: Option<&str>,
 ) -> Result<(), String> {
     validate_chat_key(key, "chat key")?;
     if text.len() > CHAT_DRAFT_TEXT_MAX_BYTES
         || stash.is_some_and(|value| value.len() > CHAT_DRAFT_TEXT_MAX_BYTES)
+        || review.is_some_and(|value| value.len() > CHAT_DRAFT_TEXT_MAX_BYTES)
     {
         return Err(format!(
             "Chat draft text is too large (maximum {} MB).",
@@ -928,14 +943,15 @@ fn write_chat_draft(
         ));
     }
     conn.execute(
-        "INSERT INTO chat_drafts (key, text, attachments_json, saved_at, stash)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO chat_drafts (key, text, attachments_json, saved_at, stash, review)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(key) DO UPDATE SET
            text = excluded.text,
            attachments_json = excluded.attachments_json,
            stash = excluded.stash,
+           review = excluded.review,
            saved_at = excluded.saved_at",
-        params![key, text, attachments_json, now_millis(), stash],
+        params![key, text, attachments_json, now_millis(), stash, review],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -1454,6 +1470,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            text TEXT NOT NULL,
            attachments_json TEXT NOT NULL DEFAULT '[]',
            stash TEXT,
+           review TEXT,
            saved_at INTEGER NOT NULL
          );
          CREATE TRIGGER IF NOT EXISTS clear_worktree_resume
@@ -1465,13 +1482,15 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            DELETE FROM worktree_resumes WHERE session_id = NEW.id;
          END;",
     )?;
-    let has_stash: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_drafts') WHERE name = 'stash')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_stash {
-        conn.execute("ALTER TABLE chat_drafts ADD COLUMN stash TEXT", [])?;
+    for column in ["stash", "review"] {
+        let present: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_drafts') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !present {
+            conn.execute(&format!("ALTER TABLE chat_drafts ADD COLUMN {column} TEXT"), [])?;
+        }
     }
     // Compatibility only: earlier Inbox Ask builds saved temporary chats here.
     // Keep those records off normal surfaces without deleting their transcripts.
@@ -3796,7 +3815,7 @@ mod tests {
         text: &str,
         attachments_json: &str,
     ) -> Result<(), String> {
-        write_chat_draft(conn, key, text, attachments_json, None)
+        write_chat_draft(conn, key, text, attachments_json, None, None)
     }
 
     #[test]
@@ -3811,13 +3830,53 @@ mod tests {
         assert_eq!(draft.stash, None);
         upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
         let large = "x".repeat(CHAT_DRAFT_ATTACHMENTS_MAX_BYTES + 1);
-        write_chat_draft(&conn, "s1", "next", "[]", Some(&large)).unwrap();
+        write_chat_draft(&conn, "s1", "next", "[]", Some(&large), None).unwrap();
         let (all, _) = chat_state_all_rows(&conn).unwrap();
         assert_eq!(all.drafts["s1"].stash.as_deref(), Some(large.as_str()));
         assert_eq!(all.drafts["s1"].text, "next");
-        write_chat_draft(&conn, "s1", "next", "[]", None).unwrap();
+        write_chat_draft(&conn, "s1", "next", "[]", None, None).unwrap();
         assert_eq!(chat_state_rows(&conn, "s1").unwrap().draft.unwrap().stash, None);
-        write_chat_draft(&conn, "s1", "", "[]", Some("held")).unwrap();
+        write_chat_draft(&conn, "s1", "", "[]", Some("held"), None).unwrap();
+        delete_session(&conn, "s1").unwrap();
+        assert!(chat_state_rows(&conn, "s1").unwrap().draft.is_none());
+    }
+
+    #[test]
+    fn chat_state_migrates_reviews_and_removes_them_with_the_chat() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        conn.execute("ALTER TABLE chat_drafts DROP COLUMN review", []).unwrap();
+        conn.execute(
+            "INSERT INTO chat_drafts (key, text, stash, saved_at) VALUES ('s1', 'old', 'held', 0)",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let draft = chat_state_rows(&conn, "s1").unwrap().draft.unwrap();
+        assert_eq!(draft.text, "old");
+        assert_eq!(draft.stash.as_deref(), Some("held"));
+        assert_eq!(draft.review, None);
+
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        let large = "x".repeat(CHAT_DRAFT_TEXT_MAX_BYTES);
+        write_chat_draft(&conn, "s1", "next", "[]", Some("held"), Some(&large)).unwrap();
+        let draft = chat_state_rows(&conn, "s1").unwrap().draft.unwrap();
+        assert_eq!(draft.review.as_deref(), Some(large.as_str()));
+        let (all, _) = chat_state_all_rows(&conn).unwrap();
+        assert_eq!(all.drafts["s1"], draft);
+        let too_big = format!("{large}x");
+        assert!(write_chat_draft(&conn, "s1", "", "[]", None, Some(&too_big)).is_err());
+        assert_eq!(chat_state_rows(&conn, "s1").unwrap().draft.unwrap(), draft);
+
+        write_chat_draft(&conn, "s1", "next", "[]", Some("held"), None).unwrap();
+        let draft = chat_state_rows(&conn, "s1").unwrap().draft.unwrap();
+        assert_eq!(draft.review, None);
+        assert_eq!(draft.stash.as_deref(), Some("held"));
+        let review = r#"{"viewed":{"file":"abc"}}"#;
+        write_chat_draft(&conn, "s1", "", "[]", None, Some(review)).unwrap();
+        let draft = chat_state_rows(&conn, "s1").unwrap().draft.unwrap();
+        assert_eq!(draft.review.as_deref(), Some(review));
+        assert_eq!(draft.text, "");
         delete_session(&conn, "s1").unwrap();
         assert!(chat_state_rows(&conn, "s1").unwrap().draft.is_none());
     }
@@ -3837,6 +3896,7 @@ mod tests {
                 text: "hello".into(),
                 attachments_json: r#"[{"path":"/tmp/a.png"}]"#.into(),
                 stash: None,
+                review: None,
             })
         );
         let row = chat_state_rows(&conn, "s1").unwrap();

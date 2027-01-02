@@ -13,7 +13,7 @@ import {
   savedDraft,
 } from "../data/chatStateStore";
 import type { Attachment } from "./session";
-import type { McpTag } from "./mcpPicker";
+import { mcpTagParts, newMcpTag, type McpTag } from "./mcpPicker";
 import { appendDraftLine } from "./quoteDraft";
 import { hideKeys } from "../../../shared/lib/pastedKeys";
 
@@ -29,6 +29,12 @@ export class ComposerDraft {
     const lines = new Set(text.split("\n"));
     for (const label of this.owners.keys()) {
       if (!lines.has(label)) this.owners.delete(label);
+    }
+  }
+
+  includeOwners(other: ComposerDraft): void {
+    for (const [label, keys] of other.owners) {
+      this.owners.set(label, new Set([...(this.owners.get(label) ?? []), ...keys]));
     }
   }
 
@@ -71,8 +77,7 @@ function savedFiles(sessionId: string): Attachment[] {
 }
 
 function keep(sessionId: string, text: string, attachments: Attachment[]): void {
-  const stash = getComposerStash(sessionId);
-  saveDraft(sessionId, { text, attachments, ...(stash ? { stash } : {}) });
+  saveDraft(sessionId, { ...savedDraft(sessionId), text, attachments });
 }
 
 export function getComposerStash(sessionId: string): string | undefined {
@@ -93,7 +98,8 @@ export function setComposerStash(sessionId: string, stash: string | undefined, t
   saveDraft(sessionId, {
     text: draft?.text ?? "",
     attachments: draft?.attachments ?? [],
-    ...(stash ? { stash } : {}),
+    stash: stash || undefined,
+    review: draft?.review,
   });
 }
 
@@ -147,24 +153,59 @@ export function setComposerMcpTags(sessionId: string, tags: McpTag[]): void {
   }
 }
 
+// Two composers can have picked different servers under the same short name.
+function mergeTags(text: string, moving: McpTag[] = [], kept: McpTag[] = []) {
+  const tags = [...kept];
+  const renamed = new Map<string, string>();
+  for (const tag of moving) {
+    const other = tags.find((entry) => entry.token === tag.token);
+    if (!other) {
+      tags.push(tag);
+    } else if (
+      other.server.provider !== tag.server.provider ||
+      other.server.configPath !== tag.server.configPath ||
+      other.server.scope !== tag.server.scope ||
+      other.server.name !== tag.server.name
+    ) {
+      const next = newMcpTag(tag.server, [...tags, ...moving]);
+      tags.push(next);
+      renamed.set(tag.token, next.token);
+    }
+  }
+  if (renamed.size) {
+    text = mcpTagParts(text, moving)
+      .map((part) => part.tag ? renamed.get(part.tag.token) ?? part.text : part.text)
+      .join("");
+  }
+  return { text, tags };
+}
+
 /** Keeps an unsent message when its chat gets another session id. */
 export function moveComposerDraft(from: string, to: string): void {
+  const source = savedDraft(from);
+  const typed = mergeTags(source?.text ?? "", mcpTags.get(from), mcpTags.get(to));
+  const held = mergeTags(source?.stash ?? "", stashedMcpTags.get(from), stashedMcpTags.get(to));
+  const moving = source && { ...source, text: typed.text, stash: held.text || undefined };
+  if (!moveDraft(from, to, moving)) {
+    return;
+  }
   const draft = drafts.get(from);
-  const tags = mcpTags.get(from);
-  const heldTags = stashedMcpTags.get(from);
-  const moved = savedDraft(from) !== undefined;
-  drafts.delete(from);
+  if (draft) {
+    const kept = drafts.get(to);
+    if (kept) {
+      draft.includeOwners(kept);
+    }
+    drafts.set(to, draft);
+    drafts.delete(from);
+  }
   mcpTags.delete(from);
   stashedMcpTags.delete(from);
-  moveDraft(from, to);
-  if (moved) {
-    // The line owners travel with the text they belong to.
-    drafts.delete(to);
-    if (draft) drafts.set(to, draft);
-    if (heldTags) stashedMcpTags.set(to, heldTags);
-    else stashedMcpTags.delete(to);
+  if (typed.tags.length) {
+    mcpTags.set(to, typed.tags);
   }
-  if (tags) mcpTags.set(to, tags);
+  if (held.tags.length) {
+    stashedMcpTags.set(to, held.tags);
+  }
 }
 
 /** Holds a host chat's draft while no tab shows the chat. */
