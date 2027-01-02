@@ -116,6 +116,16 @@ describe("sendRefusal", () => {
       expect(sendRefusal({ ...base, session: gone(), text: "hello" })).toMatchObject({ type: "session.error" });
     });
 
+    it("asks for a first one when none was picked", () => {
+      storage();
+      const session = chat({ harness: "opencode", model: "" });
+      const message = "Pick a model for OpenCode first, then send again.";
+      expect(sendRefusal({ ...base, session, text: "hello" })).toEqual({ type: "session.error", message });
+      setHarnessModels("opencode", listed);
+      expect(sendRefusal({ ...base, session, text: "hello" })).toEqual({ type: "session.error", message });
+      expect(sendRefusal({ ...base, session: chat({ model: "" }), text: "hello" })).toBeUndefined();
+    });
+
     it("sends while the list isn't known yet", () => {
       storage();
       expect(sendRefusal({ ...base, session: gone(), text: "hello" })).toBeUndefined();

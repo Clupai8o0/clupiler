@@ -57,6 +57,8 @@ async function withModelThatExists(item: ReadyItem): Promise<ReadyItem["launch"]
     isHarnessAvailable(harness) &&
     !isProviderHidden(launch.cwd, harness) &&
     !isProviderHidden(launch.worktreeCwd, harness) &&
+    // OpenCode lists models from many companies, so only one the user picked will do.
+    (harness !== "opencode" || (!!model && model === chosenModelId(harness, launch.cwd))) &&
     (!model || supportsExactModel(harness, model));
   if (usable(launch)) {
     return launch;
@@ -66,11 +68,10 @@ async function withModelThatExists(item: ReadyItem): Promise<ReadyItem["launch"]
     return launch;
   }
   let today = newDefaultSession(launch.cwd);
-  // OpenCode lists models from many companies, so only one the user picked will do.
   if (today.harness === "opencode") {
     const picked = chosenModelId(today.harness, launch.cwd);
     if (!picked) {
-      throw new Error("This bug's model is gone. Pick an OpenCode model in a chat, then start this again.");
+      throw new Error("Pick an OpenCode model in a chat, then start this bug again.");
     }
     today = newSession(today.harness, launch.cwd, picked);
   }

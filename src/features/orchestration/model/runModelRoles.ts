@@ -23,7 +23,7 @@ export function buildRunModelRoles(
   routing?: ModelAvailability["routing"],
 ): RunModelRoles {
   const { global, project } = operatorModelRoles(policy, cwd);
-  const defaults = defaultModelRoleTable(installed);
+  const defaults = defaultModelRoleTable(installed, cwd);
   return {
     availability: {
       installed,

@@ -290,7 +290,7 @@ function ProviderRow({
               void refreshHarnessCatalogs([harness], { force: true });
             }
           }}
-          options={models.map((item) => ({
+          options={(models.includes(current) ? models : [current, ...models]).map((item) => ({
             value: item.id,
             label: item.name,
           }))}

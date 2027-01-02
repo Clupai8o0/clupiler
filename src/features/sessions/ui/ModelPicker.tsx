@@ -227,7 +227,7 @@ function recentMenuModels(
     const item = source.find(choice.model);
     return item?.harness === choice.harness && eligible(item) ? [item] : [];
   });
-  if (!models.some((item) => item.id === current.id)) models.push(current);
+  if (current.id && !models.some((item) => item.id === current.id)) models.push(current);
   return models.slice(0, 6);
 }
 

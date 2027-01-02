@@ -102,7 +102,7 @@ import { GITLAB_CHANGE_EVENT, gitlabConnected } from "../../inbox/model/gitlab";
 import { LAYER } from "../../../shared/lib/layers";
 import { LINEAR_CHANGE_EVENT, linearConnected } from "../../inbox/model/linear";
 import { JIRA_CHANGE_EVENT, jiraConnected } from "../../inbox/model/jira";
-import { defaultSessionChoice, firstEnabledHarness, modelsFor, preferredModelId, resolveModel } from "../../sessions/model/models";
+import { chosenModelId, defaultSessionChoice, firstEnabledHarness, modelsFor, preferredModelId, resolveModel } from "../../sessions/model/models";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { IS_MAC } from "../../../platform/tauri/platform";
 import { looksLikeProject, type RecentProject } from "../../projects/model/recents";
@@ -318,6 +318,10 @@ function AutomationsContent({
       project,
       selected?.harness ?? preferred.harness,
     );
+    if (harness === "opencode") {
+      // An older automation may run on a model nobody picked, so don't copy its model.
+      return { project, harness, model: chosenModelId(harness, project) ?? "" };
+    }
     const model =
       (selected?.harness === harness ? selected.model : undefined) ??
       (preferred.harness === harness ? preferred.model : undefined) ??

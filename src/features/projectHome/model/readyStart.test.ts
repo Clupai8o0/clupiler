@@ -247,3 +247,21 @@ it("starts a bug report on today's default when the model it was saved with is g
   const suggested = { ...bug, reason: "suggested" as const, launch: { ...bug.launch, sessionPatch: { startedBy: "lead" } } };
   await expect(checkedReadyLaunch(suggested, "/link")).rejects.toThrow(/model is unavailable/i);
 });
+
+it("starts an OpenCode bug report only on a model the user picked", async () => {
+  setHarnessModels("opencode", ["paid/first", "mine/picked"].map((name) => (
+    { harness: "opencode" as const, id: `opencode:${name}`, name }
+  )));
+  localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "" }));
+  const bug = (model: string): ReadyItem => ({
+    ...item, reason: "bug", from: "gone", fromProject: "decomp",
+    launch: { ...item.launch, harness: "opencode", model, sessionPatch: { title: "Work" } },
+  });
+  for (const model of ["opencode:paid/first", ""]) {
+    await expect(checkedReadyLaunch(bug(model))).rejects.toThrow(/pick an opencode model/i);
+  }
+  saveLastUsedModel("opencode", "opencode:mine/picked");
+  for (const model of ["opencode:paid/first", "", "opencode:mine/picked"]) {
+    await expect(checkedReadyLaunch(bug(model))).resolves.toMatchObject({ model: "opencode:mine/picked" });
+  }
+});

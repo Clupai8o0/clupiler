@@ -146,5 +146,6 @@ it("knows the agents added in the main window, which this one can't read itself"
 it("doesn't send to another model when the OpenCode one is gone", () => {
   setHarnessModels("opencode", [{ harness: "opencode", id: "opencode:paid/first", name: "First" }]);
   expect(resolveQuickModel({ harness: "opencode", model: "opencode:rented/off" })).toBeNull();
+  expect(resolveQuickModel({ harness: "opencode", model: "" })).toBeNull();
   expect(resolveQuickModel({ harness: "opencode", model: "opencode:paid/first" })?.id).toBe("opencode:paid/first");
 });

@@ -805,6 +805,11 @@ export function harnessSupportsAttachments(id: HarnessId): boolean {
   return id !== "fx";
 }
 
+/** An OpenCode chat still waiting for a model (`""`) takes the user's pick once there is one. */
+function modelOrPreferred(harness: HarnessId, model: string | undefined): string {
+  return (harness === "opencode" ? model || undefined : model) ?? preferredModelId(harness);
+}
+
 export function newSession(
   harness: HarnessId = "claude",
   cwd = "~",
@@ -812,7 +817,7 @@ export function newSession(
   runtimeMode: RuntimeMode = DEFAULT_RUNTIME_MODE,
   modelSettings?: Record<string, string>,
 ): Session {
-  const resolved = resolveModel(harness, model ?? preferredModelId(harness));
+  const resolved = resolveModel(harness, modelOrPreferred(harness, model));
   return {
     id: crypto.randomUUID(),
     harness,
@@ -897,7 +902,7 @@ export function retargetSessionToProject(
   cwd: string,
 ): Session {
   const { harness, model } = projectSessionChoice(session, cwd);
-  const resolved = resolveModel(harness, model ?? preferredModelId(harness));
+  const resolved = resolveModel(harness, modelOrPreferred(harness, model));
   const carriesSeed =
     model != null && model === session.model && harness === session.harness;
   return {
