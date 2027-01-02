@@ -966,6 +966,8 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         }
         let _reading = guard(&service.balance_reads);
         service.secrets.set(ACCOUNT_KEY, &key)?;
+        // Held over the change, so no snapshot shows one account with the other's balance.
+        let mut seen = guard(&service.seen);
         let saved = service.shared.change(|store| {
             store.has_key = true;
             if store.account != account {
@@ -985,7 +987,6 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err(error);
         }
         *guard(&service.key) = Some(key);
-        let mut seen = guard(&service.seen);
         seen.unknown.clear();
         seen.unknown_at = 0;
         seen.balance = Some((balance, asked));
@@ -1066,7 +1067,6 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
         seen.unknown.clear();
         seen.unknown_at = 0;
         seen.problem = None;
-        drop(seen);
         service.shared.change(|store| {
             store.has_key = false;
             store.quote = None;
