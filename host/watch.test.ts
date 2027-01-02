@@ -434,6 +434,24 @@ describe("sessions.watch", () => {
         expect(t.s.engine.hasBackgroundWork(t.id)).toBe(true);
         (await t.restart()).continueCutOff();
         expect(t.prompts()).toEqual(["Work", "More"]);
+        const idled = await idle();
+        idled.s.engine.reportRun(idled.id, { action: "start", id: "run", route: "codex" });
+        await idled.s.engine.stopSession(idled.id);
+        (await idled.restart()).continueCutOff();
+        expect(idled.prompts()).toEqual(["Work"]);
+      });
+
+      it("leaves a failed message that only a woken turn kept open", async () => {
+        const t = await idle();
+        t.s.provider.send = async () => { throw new Error("Could not start"); };
+        t.watcher().jobs([{ ...job, id: "two" }]);
+        t.s.engine.command({ type: "send", commandId: "lost", sessionId: t.id, text: "More" });
+        t.watcher().turnStarted("job")(say("The build passed."));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(t.s.store.session(t.id).status).toBe("running");
+        await t.restart();
+        expect(t.s.store.session(t.id)).toMatchObject({ status: "interrupted" });
+        expect(t.s.store.session(t.id).continueOnStart).toBeUndefined();
       });
 
       it("keeps the mark when the job asks something while the host stops, and closes past a chat it cannot save", async () => {

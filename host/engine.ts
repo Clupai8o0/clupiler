@@ -403,6 +403,8 @@ type ActiveTurn = {
   runId: string;
   /** The agent ended its turn; what is left is settling it. */
   sendEnded?: boolean;
+  /** The agent has the message. Woken turns have none to lose. */
+  accepted: boolean;
   /** What the host's stop cut off: work on a message, or a job's work after one. */
   cutShort?: "message" | "job";
   /** Continues what a background job would have woken the agent for. */
@@ -649,6 +651,11 @@ export class HostEngine {
       return;
     }
     const active = this.running.get(id);
+    // Outside models it ran stop with it, so their reports are over too.
+    if (this.reports.has(id)) {
+      this.clearReports(id);
+      this.backgroundChanged(id);
+    }
     if (value.status === "running" && value.runId) {
       this.command({ type: "cancel", commandId: randomUUID(), sessionId: id, runId: value.runId });
       if (active) {
@@ -1760,7 +1767,7 @@ export class HostEngine {
     const agent = addedAgent(session.harness);
     const providerStarted = prompt !== null && typeof prompt === "object";
     const active: ActiveTurn = {
-      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false,
+      runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, accepted: providerStarted,
       providerStart: providerStarted ? session.blocks.length : undefined, joined: [],
       acceptingSteers: providerStarted, steers: new Map(), missedSteers: new Map(),
     };
@@ -1814,19 +1821,25 @@ export class HostEngine {
               await provider.send({
                 ...input,
                 text: prepared,
-                onAccepted: () => { active.acceptingSteers = true; },
-                onTurnResult,
+                onAccepted: () => {
+                  active.accepted = true;
+                  active.acceptingSteers = true;
+                },
+                onTurnResult: result => {
+                  active.accepted = true;
+                  onTurnResult(result);
+                },
                 attachments: prepareAttachments(attachments),
               });
+              active.accepted = true;
             }
           }
         } catch (reason) {
           error = reason instanceof Error ? reason.message : String(reason);
         }
         // A message that failed before it reached the agent must not free the jobs
-        // of a planning turn to edit. A woken turn's output proves no delivery.
-        if (typeof prompt === "string" && (intent === "plan" || !error ||
-          (!active.joined.length && lastTurn(this.session(session.id)!.session).begun))) {
+        // of a planning turn to edit.
+        if (typeof prompt === "string" && (intent === "plan" || active.accepted)) {
           if (intent) this.intents.set(session.id, intent);
           else this.intents.delete(session.id);
         }
@@ -2120,7 +2133,9 @@ export class HostEngine {
     this.closing = true;
     for (const [id, active] of this.running) {
       // An ended turn can still wait for a job's question, or for a wake that joined it.
-      const job = active.sendEnded ? this.hasBackgroundWork(id) || this.work.pendingTurn(id) : active.providerStart != null;
+      const job = active.sendEnded
+        ? active.accepted && (this.hasBackgroundWork(id) || this.work.holdsTurn(id))
+        : active.providerStart != null;
       if (job) active.cutShort = "job";
       // A message that a woken turn joined stays out: the output may be the
       // job's, with the message still unsent.
@@ -2148,7 +2163,9 @@ export class HostEngine {
     this.retryTimers.clear();
     await Promise.all(
       [...this.live].map(([id, live]) =>
-        this.stopProvider(id, live.provider),
+        // One that will not stop must not keep the others from being saved.
+        this.stopProvider(id, live.provider).catch((error) =>
+          console.error("Could not stop a provider:", error instanceof Error ? error.message : error)),
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
@@ -2159,10 +2176,11 @@ export class HostEngine {
       // One chat that cannot be saved must not keep the others, or the host, from closing.
       try {
         this.clearReports(id);
+        const changed = this.store.setRunning(id);
         const note = stoppedNotes.get(id);
         if (note) this.markBackgroundStopped(id, note);
         // Invalidate revisions still held by a connected reader across a restart.
-        if (this.store.setRunning(id)) this.backgroundChanged(id);
+        if (changed) this.backgroundChanged(id);
       } catch (error) {
         console.error("Could not save stopped background work:", error instanceof Error ? error.message : error);
       }
