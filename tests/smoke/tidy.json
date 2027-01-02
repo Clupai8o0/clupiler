@@ -150,8 +150,22 @@
       "timeout": 5000
     },
     {
+      "do": "waitFor",
+      "selector": "[data-tidy-settled]",
+      "timeout": 5000
+    },
+    {
       "do": "snapshot",
       "name": "02-tidy-safe"
+    },
+    {
+      "do": "click",
+      "selector": "[data-tidy-filter=\"handover\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-row]",
+      "timeout": 5000
     },
     {
       "do": "click",

@@ -25,7 +25,7 @@ import {
   requestCloseState,
   subscribeCloseStates,
 } from "../model/closeState";
-import { queuedNow, settledChats, snoozedNow } from "../model/settled";
+import { queuedNow, settledChats } from "../model/settled";
 import { ArchiveUndoToast } from "./ArchiveUndoToast";
 import { SettledSection } from "./SettledSection";
 
@@ -34,6 +34,8 @@ type Props = {
   busyIds: ReadonlySet<string>;
   waitingIds?: ReadonlySet<string>;
   needs?: { has(id: string): boolean } | null;
+  /** Chats a snooze is hiding from the list. */
+  snoozedIds?: ReadonlySet<string>;
   onArchive?: (
     id: string,
     archived: boolean,
@@ -41,11 +43,6 @@ type Props = {
   ) => Promise<boolean> | boolean | void;
   onOpen?: (id: string) => void;
 };
-
-function snoozedUntil(session: SessionSummary): boolean {
-  const until = (session as SessionSummary & { snoozedUntil?: number }).snoozedUntil;
-  return typeof until === "number" && until > Date.now();
-}
 
 /**
  * Settled chats and the one archive Undo. Paint the list first, then write,
@@ -56,6 +53,7 @@ export function SidebarSettle({
   busyIds,
   waitingIds,
   needs,
+  snoozedIds,
   onArchive,
   onOpen,
 }: Props) {
@@ -94,7 +92,7 @@ export function SidebarSettle({
     working: busyIds.has(session.id) || !!waitingIds?.has(session.id),
     queued: queuedNow(session.id),
     needsYou: !!needs?.has(session.id),
-    snoozed: snoozedNow(session.id) || snoozedUntil(session),
+    snoozed: !!snoozedIds?.has(session.id),
     close: cachedCloseState(session.id, session.updatedAt),
   })));
 

@@ -92,6 +92,23 @@ it("settles a row and the toast undo brings it back", async () => {
   expect(document.querySelector("[data-archive-undo]")).toBeNull();
 });
 
+it("keeps a snoozed chat out of Settled", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  setCloseState("b", 1, { kind: "safe", detail: "" });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [session("a"), session("b")],
+      busyIds: new Set<string>(),
+      snoozedIds: new Set(["b"]),
+    }));
+  });
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-toggle]")!.click();
+  });
+  expect(document.querySelector("[data-settled-row='a']")).not.toBeNull();
+  expect(document.querySelector("[data-settled-row='b']")).toBeNull();
+});
+
 it("parses the settle undo smoke script", () => {
   const raw = JSON.parse(readFileSync("tests/smoke/settle-undo.json", "utf8"));
   const script = parseSmokeScript(raw);
@@ -100,6 +117,7 @@ it("parses the settle undo smoke script", () => {
   expect(selectors).toContain("[data-settled-settle]");
   expect(selectors).toContain("[data-archive-undo-button]");
   expect(selectors).toContain("[aria-label^=\"Archive \"]");
-  expect(script.steps[script.steps.length - 1]).toMatchObject({ do: "expect", selector: "[data-session-preview]" });
-  expect(script.steps.some((step) => step.do === "snapshot" && "name" in step && String(step.name).includes("may-fail"))).toBe(true);
+  const peeks = script.steps.filter((step) => step.do === "measure" && step.action.do === "hover");
+  expect(peeks.map((step) => "name" in step && step.name)).toEqual(["peek-open", "peek-open-worker"]);
+  expect(script.steps.some((step) => step.do === "snapshot" && "name" in step && String(step.name).includes("may-fail"))).toBe(false);
 });

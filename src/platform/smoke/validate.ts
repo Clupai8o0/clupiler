@@ -1,5 +1,6 @@
 import type {
   HealthCheckStep,
+  HoverStep,
   MeasureActionStep,
   PasteStep,
   PressureStep,
@@ -16,6 +17,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "expectNot",
   "click",
   "contextmenu",
+  "hover",
   "type",
   "paste",
   "press",
@@ -55,6 +57,7 @@ const SECOND_WINDOW_STEP_KINDS = new Set([
 
 const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "healthCheck",
+  "hover",
   "click",
   "type",
   "paste",
@@ -298,6 +301,14 @@ function parsePasteStep(
   };
 }
 
+function parseHoverStep(record: Record<string, unknown>, index: number): HoverStep {
+  if (record.off !== undefined && typeof record.off !== "boolean") {
+    return fail(index, "off must be true or false");
+  }
+  const selector = requireString(record.selector, "selector", index);
+  return record.off ? { do: "hover", selector, off: true } : { do: "hover", selector };
+}
+
 function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`step ${index}: measure action must be an object`);
@@ -315,6 +326,8 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   }
 
   switch (kind) {
+    case "hover":
+      return parseHoverStep(record, index);
     case "click":
       return parseClickStep(record, index, "measure action click");
     case "paste":
@@ -392,6 +405,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
     }
     case "contextmenu":
       return { do: "contextmenu", selector: requireString(record.selector, "selector", index) };
+    case "hover":
+      return parseHoverStep(record, index);
     case "paste":
       return parsePasteStep(record, index);
     case "type": {

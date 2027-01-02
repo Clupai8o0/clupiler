@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { publishQueuedChats, publishSnoozed, queuedNow, settledChats, snoozedNow } from "./settled";
+import { publishQueuedChats, queuedNow, settledChats } from "./settled";
 
 const SAFE = "Safe to close: nothing left to do.";
 const HANDOVER = "Safe to close, handover ready: .claude/handoff.md";
@@ -11,7 +11,6 @@ function chat(extra: Record<string, unknown> = {}) {
 
 afterEach(() => {
   publishQueuedChats([]);
-  publishSnoozed([]);
 });
 
 describe("settledChats", () => {
@@ -101,14 +100,11 @@ describe("settledChats", () => {
   });
 });
 
-describe("queued and snoozed flags", () => {
-  it("publishes which chats have a queue or a snooze", () => {
+describe("queued flag", () => {
+  it("publishes which chats have a queue", () => {
     expect(queuedNow("a")).toBe(false);
-    expect(snoozedNow("a")).toBe(false);
     publishQueuedChats(["a"]);
-    publishSnoozed(["b"]);
     expect(queuedNow("a")).toBe(true);
-    expect(snoozedNow("b")).toBe(true);
     expect(queuedNow("b")).toBe(false);
   });
 });

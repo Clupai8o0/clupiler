@@ -21,8 +21,12 @@ export type ProcessMemory = Record<string, {
   psBytes: number;
 }>;
 
+/** Moves the pointer onto the target, or with `off` away from it. */
+export type HoverStep = { do: "hover"; selector: string; off?: boolean };
+
 export type MeasureActionStep =
   | HealthCheckStep
+  | HoverStep
   | { do: "click"; text?: string; selector?: string; nth?: number; right?: boolean }
   | { do: "type"; text: string; selector?: string }
   | PasteStep
@@ -87,6 +91,7 @@ export type SmokeStep =
   | ({ do: "expectNot"; timeout?: number; window?: "second" } & ScreenTarget)
   /** Right-clicks the target, to open its menu. */
   | { do: "contextmenu"; selector: string }
+  | HoverStep
   | { do: "click"; text?: string; selector?: string; nth?: number; right?: boolean; window?: "second" }
   | { do: "type"; text: string; selector?: string; window?: "second" }
   | PasteStep

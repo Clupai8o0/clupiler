@@ -40,7 +40,25 @@ let undoing = false;
 let restorer: Restore | null = null;
 const listeners = new Set<() => void>();
 const expireListeners = new Set<(rows: readonly ArchiveUndoRow[]) => void | Promise<void>>();
-const paint = new Map<string, boolean>();
+/**
+ * What the list shows before the save lands. It only stands in for a write
+ * that is under way, so it stops counting after PAINT_MS: a change made
+ * later somewhere else (another window, an agent) must show.
+ */
+const PAINT_MS = 20_000;
+const paint = new Map<string, { archived: boolean; at: number }>();
+
+function painted(id: string): boolean | undefined {
+  const entry = paint.get(id);
+  if (!entry) {
+    return undefined;
+  }
+  if (Date.now() - entry.at >= PAINT_MS) {
+    paint.delete(id);
+    return undefined;
+  }
+  return entry.archived;
+}
 const places = new Map<string, number>();
 const pendingMerges = new Set<string>();
 
@@ -205,11 +223,12 @@ export async function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> 
 
 export function paintArchive(ids: readonly string[], archived: boolean) {
   let changed = false;
+  const at = Date.now();
   for (const id of ids) {
-    if (paint.get(id) !== archived) {
-      paint.set(id, archived);
+    if (painted(id) !== archived) {
       changed = true;
     }
+    paint.set(id, { archived, at });
   }
   if (changed) {
     emit();
@@ -217,7 +236,7 @@ export function paintArchive(ids: readonly string[], archived: boolean) {
 }
 
 export function shownArchived(id: string, archived: boolean | undefined): boolean {
-  return paint.has(id) ? paint.get(id)! : !!archived;
+  return painted(id) ?? !!archived;
 }
 
 export function withArchivePaint<T extends { id: string; archived?: boolean }>(
@@ -225,11 +244,8 @@ export function withArchivePaint<T extends { id: string; archived?: boolean }>(
 ): readonly T[] {
   let changed = false;
   const next = sessions.map((session) => {
-    if (!paint.has(session.id)) {
-      return session;
-    }
-    const archived = paint.get(session.id)!;
-    if (!!session.archived === archived) {
+    const archived = painted(session.id);
+    if (archived === undefined || !!session.archived === archived) {
       return session;
     }
     changed = true;

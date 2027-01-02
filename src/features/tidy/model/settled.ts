@@ -53,7 +53,6 @@ function closeOf(chat: SettledChat): CloseState | null {
 // Filled from the live session list while it renders. No listeners: a render
 // must not publish a state update.
 let queuedIds = new Set<string>();
-let snoozedIds = new Set<string>();
 
 export function publishQueuedChats(ids: readonly string[]) {
   queuedIds = new Set(ids);
@@ -61,13 +60,4 @@ export function publishQueuedChats(ids: readonly string[]) {
 
 export function queuedNow(id: string): boolean {
   return queuedIds.has(id);
-}
-
-/** For the snooze piece. Unused until that piece publishes. */
-export function publishSnoozed(ids: readonly string[]) {
-  snoozedIds = new Set(ids);
-}
-
-export function snoozedNow(id: string): boolean {
-  return snoozedIds.has(id);
 }

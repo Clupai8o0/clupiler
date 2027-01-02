@@ -585,3 +585,38 @@ describe("contextmenu step", () => {
     expect(opened).toHaveBeenCalledOnce();
   });
 });
+
+describe("hover step", () => {
+  it("moves the pointer onto the target, and off it again", async () => {
+    document.body.innerHTML = `<div data-card>Chat</div>`;
+    const card = document.querySelector("div")!;
+    const over = vi.fn();
+    const out = vi.fn();
+    card.addEventListener("pointerover", (event) => over((event as PointerEvent).pointerType));
+    card.addEventListener("pointerout", out);
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 10, 10));
+    const script = parseSmokeScript({
+      name: "peek",
+      steps: [
+        { do: "hover", selector: "[data-card]" },
+        { do: "hover", selector: "[data-card]", off: true },
+        { do: "measure", name: "peek-open", selector: "[data-card]", action: { do: "hover", selector: "[data-card]" } },
+      ],
+    });
+    expect((await runSmokeStep(script.steps[0]!, { now: () => 0 } as never)).ok).toBe(true);
+    expect(over).toHaveBeenCalledWith("mouse");
+    expect(out).not.toHaveBeenCalled();
+    expect((await runSmokeStep(script.steps[1]!, { now: () => 0 } as never)).ok).toBe(true);
+    expect(out).toHaveBeenCalledOnce();
+    expect(script.steps[2]).toMatchObject({ do: "measure", action: { do: "hover", selector: "[data-card]" } });
+  });
+
+  it("fails when the target is missing", async () => {
+    document.body.innerHTML = "";
+    const outcome = await runSmokeStep(
+      { do: "hover", selector: "[data-missing]" },
+      { now: () => 0 } as never,
+    );
+    expect(outcome.ok).toBe(false);
+  });
+});

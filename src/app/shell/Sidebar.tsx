@@ -3101,7 +3101,7 @@ function SidebarComponent({
             </div>
           )}
         </div>
-        {tab === "sessions" && !remoteProject ? <SidebarSettle sessions={listedSessions} busyIds={listedBusySessionIds} waitingIds={listedWaitingSessionIds} needs={listedNeeds} onArchive={onArchiveLocalSession} onOpen={onSelectSession} /> : null}
+        {tab === "sessions" && !remoteProject ? <SidebarSettle sessions={listedSessions} busyIds={listedBusySessionIds} waitingIds={listedWaitingSessionIds} needs={listedNeeds} snoozedIds={reminderIds} onArchive={onArchiveLocalSession} onOpen={onSelectSession} /> : null}
         {paneHost ? null : changesPane}
         {showSidebarFooter ? (
           <>

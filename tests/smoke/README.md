@@ -42,6 +42,7 @@ When a known failure passes, the suite fails until you remove it from `known`.
 | `expectNot` | Poll until text disappears |
 | `click` | Click by visible text or CSS selector |
 | `contextmenu` | Right-click a CSS `selector`, to open its menu |
+| `hover` | Move the pointer onto a CSS `selector`; `"off": true` moves it away. Works inside `measure` |
 | `type` | Fill input/textarea/contenteditable |
 | `paste` | Paste plain `text` (optional non-negative `repeat`) into `selector` or the first textarea; append when no handler prevents default |
 | `press` | Dispatch key events |

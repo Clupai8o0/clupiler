@@ -146,3 +146,14 @@ it("tells listeners when the batch changes", () => {
   offerArchiveUndo([{ id: "b", index: 1 }]);
   expect(calls).toBe(1);
 });
+
+it("stops painting over the saved value once the paint is old", () => {
+  const sessions = [{ id: "a", archived: false }];
+  paintArchive(["a"], true);
+  vi.advanceTimersByTime(19_000);
+  expect(shownArchived("a", false)).toBe(true);
+  vi.advanceTimersByTime(2_000);
+  // Another window unarchived the chat long after: the saved value wins.
+  expect(shownArchived("a", false)).toBe(false);
+  expect(withArchivePaint(sessions)).toBe(sessions);
+});

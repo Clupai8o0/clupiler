@@ -298,6 +298,31 @@ export async function runSmokeStep(
         );
         return { ok: true, ms: ctx.now() - started };
       }
+      case "hover": {
+        const target = resolveStepTarget({ selector: step.selector });
+        if (!target) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: `hover target not found for selector: ${step.selector}`,
+          };
+        }
+        const rect = target.getBoundingClientRect();
+        const at = {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        };
+        // React reads enter and leave from the over and out pair.
+        if (typeof PointerEvent === "function") {
+          target.dispatchEvent(
+            new PointerEvent(step.off ? "pointerout" : "pointerover", { ...at, pointerType: "mouse" }),
+          );
+        }
+        target.dispatchEvent(new MouseEvent(step.off ? "mouseout" : "mouseover", at));
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "type": {
         const target = step.selector
           ? resolveStepTarget({ selector: step.selector })
