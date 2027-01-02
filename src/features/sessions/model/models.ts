@@ -338,6 +338,26 @@ export function clearHarnessModels(harness: HarnessId) {
   emit();
 }
 
+/** Take models out of a list. A cut-short or old list stays one that still has to be read again. */
+export function dropHarnessModels(harness: HarnessId, gone: (model: AgentModel) => boolean) {
+  const left = modelsFor(harness).filter((model) => !gone(model));
+  if (!hasFullCatalog(harness)) {
+    if (left.length > 0) {
+      applyHarnessModels(harness, left);
+    } else {
+      const { [harness]: _gone, ...defaults } = overlayDefaults;
+      overlays = { ...overlays, [harness]: [] };
+      overlayDefaults = defaults;
+      emit();
+    }
+    saveCatalog(harness, left, 0);
+  } else if (left.length > 0) {
+    setHarnessModels(harness, left);
+  } else {
+    clearHarnessModels(harness);
+  }
+}
+
 /** Install a cached or forwarded list without recording a new CLI discovery. */
 export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;
@@ -466,6 +486,10 @@ export function isModelGone(harness: HarnessId, id: string): boolean {
 export function resolveModel(harness: HarnessId, id?: string): AgentModel {
   const available = modelsFor(harness);
   if (id) {
+    // An OpenCode id can come without `opencode:`, and a model's own name can hold a colon.
+    if (harness === "opencode" && /^[^:/]+\//.test(id.trim())) {
+      id = `opencode:${id.trim()}`;
+    }
     const exact = findModel(id);
     if (exact && exact.harness === harness) return exact;
     const slug = nativeIdFrom(id);
@@ -475,13 +499,8 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
     if (byNative) return byNative;
     // OpenCode lists models from many companies. Keep one that has gone, so its
     // chat asks for another instead of moving to some other company's model.
-    if (harness === "opencode") {
-      // The id can come without `opencode:`, and a model's own name can hold a colon.
-      const native = /^[^:/]+\//.test(id.trim()) ? id.trim() : slug;
-      if (native.includes("/")) {
-        const full = `opencode:${native}`;
-        return findModel(full) ?? { id: full, harness, name: native.slice(native.lastIndexOf("/") + 1), nativeId: native };
-      }
+    if (harness === "opencode" && slug.includes("/")) {
+      return { id: `opencode:${slug}`, harness, name: slug.slice(slug.lastIndexOf("/") + 1), nativeId: slug };
     }
     // Keep moving Claude aliases as aliases until the CLI advertises them.
     if (harness === "claude" && CLAUDE_ALIAS.test(slug)) {
