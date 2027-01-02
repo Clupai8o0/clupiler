@@ -1,10 +1,12 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 import {
   runpodExtend, runpodQueue, runpodQuote, runpodRetryGpu, runpodStop, type RunpodRun,
 } from "../model/runpodApi";
 import {
-  gpuLabel, isOn, minutes, money, offText, percent, stageText, steps, stopText, useRunpodAction, validLimit,
+  gpuLabel, isOn, minutes, money, offText, percent, stageText, stopText, useRunpodAction, validLimit,
 } from "../model/runpodView";
+import { RunProgress } from "./RunProgress";
 
 function Bar({ fraction }: { fraction: number }) {
   return (
@@ -14,20 +16,40 @@ function Bar({ fraction }: { fraction: number }) {
   );
 }
 
-function Readings({ run, menuProblem }: { run: RunpodRun; menuProblem: string | null }) {
+function ComfyUI({ url }: { url: string | null }) {
+  const { perform, pending, error } = useRunpodAction();
+  const local = url && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(url) ? url : null;
+  return (
+    <>
+      <button type="button" data-runpod-comfy="" disabled={!local || pending}
+        onClick={() => local && perform(() => openUrl(local))}>Open ComfyUI</button>
+      <p className="runpod-muted">Pictures you make there go away with the GPU. Save the ones you want.</p>
+      {error && <p role="alert" className="runpod-error">{error}</p>}
+    </>
+  );
+}
+
+function Readings({ run, menuProblem, localUrl }: Pick<Props, "run" | "menuProblem" | "localUrl">) {
   const { live } = run;
+  const image = run.quote.setup.kind === "image";
   return (
     <div className="space-y-2">
-      <p className="font-semibold">{run.quote.setup.model}</p>
-      {menuProblem ? (
-        <p className="runpod-warning">Couldn't add the model to OpenCode. {menuProblem}</p>
+      {image ? (
+        <ComfyUI url={localUrl} />
       ) : (
-        <p>Pick it in the model menu under OpenCode</p>
+        <>
+          <p className="font-semibold">{run.quote.setup.model}</p>
+          {menuProblem ? (
+            <p className="runpod-warning">Couldn't add the model to OpenCode. {menuProblem}</p>
+          ) : (
+            <p>Pick it in the model menu under OpenCode</p>
+          )}
+        </>
       )}
       {!live.linked ? <p className="runpod-warning">Reconnecting</p> : (
         <>
           <div className="runpod-stats">
-            <span>{Number(live.tokensPerSecond.toFixed(1))} tokens per second</span>
+            {!image && <span>{Number(live.tokensPerSecond.toFixed(1))} tokens per second</span>}
             <span>{live.running} running</span>
             <span>{live.waiting} waiting</span>
           </div>
@@ -39,7 +61,7 @@ function Readings({ run, menuProblem }: { run: RunpodRun; menuProblem: string | 
               {live.gpuMemory[index] != null && <span>{live.gpuMemory[index]}% memory</span>}
             </div>
           ))}
-          {live.cacheUse !== null && <p>Conversation memory {percent(live.cacheUse)}</p>}
+          {!image && live.cacheUse !== null && <p>Conversation memory {percent(live.cacheUse)}</p>}
         </>
       )}
     </div>
@@ -93,9 +115,10 @@ type Props = {
   /** Runpod can't be read right now, so what is on there is not certain. */
   unsure: boolean;
   menuProblem: string | null;
+  localUrl: string | null;
 };
 
-export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }: Props) {
+export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem, localUrl }: Props) {
   const { quote, id } = run;
   const [adding, setAdding] = useState(false);
   const [alternative, setAlternative] = useState<number>();
@@ -108,7 +131,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
       await runpodStop(id);
       setStopSent(true);
       if (index !== undefined) {
-        await runpodQuote(quote.setup, index);
+        await runpodQuote(quote.setup, index, quote.chat);
       }
     });
   }
@@ -128,7 +151,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
               </details>
             )}
             <button data-runpod-quote="" disabled={pending}
-              onClick={() => perform(() => runpodQuote(quote.setup, quote.gpuIndex))}>
+              onClick={() => perform(() => runpodQuote(quote.setup, quote.gpuIndex, quote.chat))}>
               See cost again
             </button>
           </>
@@ -140,21 +163,10 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
 
   const phase = stop.pending || stopSent ? "stopping" : run.phase;
   const stopping = phase === "stopping";
-  const onPodDownload = phase === "loading" && run.progress !== null;
-  const temporary = quote.setup.temporary ? { downloading: onPodDownload } : undefined;
   return (
     <section className="runpod-card" data-runpod-phase={phase}>
       <header className="space-y-2">
-        <h2 className="runpod-title" aria-live="polite">{stageText(phase, run.progress)}</h2>
-        <ol className="runpod-steps">
-          {steps(phase, quote.needsDownload, temporary).map((step) => (
-            <li key={step.id} aria-current={step.current ? "step" : undefined}
-              className={step.done ? "runpod-done" : undefined}>
-              {step.label}
-            </li>
-          ))}
-        </ol>
-        {(phase === "downloading" || onPodDownload) && <Bar fraction={run.progress ?? 0} />}
+        <RunProgress run={phase === run.phase ? run : { ...run, phase }} now={now} />
         {run.note && <p className="runpod-muted">{run.note}</p>}
       </header>
 
@@ -174,7 +186,7 @@ export function LiveRun({ run, now, spent, selfStopProven, unsure, menuProblem }
         )}
       </div>
 
-      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} />}
+      {phase === "ready" && <Readings run={run} menuProblem={menuProblem} localUrl={localUrl} />}
       {phase === "noStock" && (
         <div className="space-y-2">
           {!selfStopProven && (

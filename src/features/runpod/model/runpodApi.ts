@@ -6,6 +6,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export type RunpodGpuChoice = { id: string; count: number; args?: string[] };
 
 export type RunpodSetup = {
+  /** Rust defaults older setups and proposals to text. */
+  kind?: "text" | "image";
   id: string;
   name: string;
   model: string;
@@ -47,6 +49,7 @@ export type RunpodModelFacts = {
 
 export type RunpodQuote = {
   id: string;
+  chat: string | null;
   madeAt: number;
   expiresAt: number;
   setup: RunpodSetup;
@@ -84,6 +87,7 @@ export type RunpodPhase =
   | "failed";
 
 export type RunpodStopReason = "user" | "quiet" | "time" | "limit" | "runpod" | "failed";
+export type RunpodStep = Exclude<RunpodPhase, "noStock" | "stopped" | "failed">;
 
 export type RunpodPod = {
   name: string;
@@ -108,8 +112,15 @@ export type RunpodLive = {
 
 export type RunpodRun = {
   id: string;
+  chat: string | null;
+  agentUsd: number;
+  budgetId: string | null;
+  told: boolean;
   quote: RunpodQuote;
   phase: RunpodPhase;
+  steps: { step: RunpodStep; at: number }[];
+  loaded: number | null;
+  warming: boolean;
   since: number;
   startedAt: number;
   readyAt: number | null;
@@ -125,6 +136,8 @@ export type RunpodRun = {
   log: string | null;
   live: RunpodLive;
   spentUsd: number;
+  /** When the spending limit turns it off at today's rate. */
+  limitAt: number | null;
   offAt: number | null;
   /** What `offAt` comes from: no use, the time or the limit. Known once the model is ready. */
   offWhy: RunpodStopReason | null;
@@ -145,17 +158,59 @@ export type RunpodVolume = {
 
 export type RunpodUnknownPod = { id: string; name: string; status: string; costHour: number };
 
+export type RunpodBudgetView = {
+  amountUsd: number;
+  usedUsd: number;
+  leftUsd: number;
+  setAt: number;
+};
+
+export type RunpodAsk = {
+  id: string;
+  chat: string;
+  madeAt: number;
+  expiresAt: number;
+  runId: string;
+  addMinutes: number;
+  limitUsd: number;
+};
+
+export type RunpodStartAnswer = { started: boolean; runId: string | null; why: string | null };
+export type RunpodExtendAnswer = { done: boolean; askId: string | null; why: string | null };
+
+export type RunpodPictureRequest = {
+  prompt: string;
+  width?: number;
+  height?: number;
+  count?: number;
+  seed?: number;
+  name?: string;
+  folder?: string;
+};
+
+export type RunpodPictureAnswer = {
+  job: string;
+  state: "queued" | "running" | "done" | "failed";
+  files: string[];
+  ahead: number;
+  why: string | null;
+};
+
 export type RunpodSnapshot = {
   /** Goes up with every snapshot, so a late one is never shown over a newer one. */
   rev: number;
   hasKey: boolean;
   balanceUsd: number | null;
-  quote: RunpodQuote | null;
+  quotes: RunpodQuote[];
+  asks: RunpodAsk[];
+  budget: RunpodBudgetView | null;
   run: RunpodRun | null;
   past: RunpodRun[];
   setups: RunpodSetup[];
   volumes: RunpodVolume[];
   unknown: RunpodUnknownPod[];
+  /** When `unknown` was last read, 0 for never. */
+  unknownAt: number;
   selfStopProven: boolean;
   problem: string | null;
   localUrl: string | null;
@@ -166,26 +221,42 @@ export type RunpodBill = { runId: string; estimateUsd: number; billedUsd: number
 
 export const RUNPOD_CHANGED = "runpod-changed";
 
-// Reads and proposals: agents may reach these through `monocode app runpod.*`.
+// Agent commands. Only the app supplies the source chat and its working folder.
 export const runpodState = () => invoke<RunpodSnapshot>("runpod_state");
+export const runpodBalance = () => invoke<number>("runpod_balance");
 export const runpodGpus = (count: number) => invoke<RunpodGpuOffer[]>("runpod_gpus", { count });
+export const runpodQuote = (setup: RunpodSetup, gpuIndex: number, chat?: string | null) =>
+  invoke<RunpodQuote>("runpod_quote", { setup, gpuIndex, chat });
+export const runpodBill = (runId: string) => invoke<RunpodBill>("runpod_bill", { runId });
+export const runpodStop = (runId: string) => invoke<void>("runpod_stop", { runId });
+export const runpodAgentStart = (quoteId: string, chat: string) =>
+  invoke<RunpodStartAnswer>("runpod_agent_start", { quoteId, chat });
+export const runpodAgentExtend = (runId: string, addMinutes: number, limitUsd: number, chat: string) =>
+  invoke<RunpodExtendAnswer>("runpod_agent_extend", { runId, addMinutes, limitUsd, chat });
+export const runpodPicture = (runId: string, request: RunpodPictureRequest, root: string) =>
+  invoke<RunpodPictureAnswer>("runpod_picture", { runId, request, root });
+export const runpodPictureResult = (runId: string, job: string) =>
+  invoke<RunpodPictureAnswer>("runpod_picture_result", { runId, job });
+
+// Window only. Spending outside the budget, approving requests, changing the
+// budget, keys and saved data require a click. runpodAgent.test.ts checks this boundary.
+export const runpodAnswerAsk = (askId: string, yes: boolean) =>
+  invoke<void>("runpod_answer_ask", { askId, yes });
+export const runpodSetBudget = (amountUsd: number) => invoke<void>("runpod_set_budget", { amountUsd });
+export const runpodClearBudget = () => invoke<void>("runpod_clear_budget");
+/** First a claim for this window, then, once the chat has the message, `done`. */
+export const runpodTold = (runId: string, done: boolean) => invoke<boolean>("runpod_told", { runId, done });
 /** Size and newest version of a public Hugging Face model. An empty revision means the newest. */
 export const runpodModel = (model: string, revision: string) =>
   invoke<RunpodModelFacts>("runpod_model", { model, revision });
-export const runpodQuote = (setup: RunpodSetup, gpuIndex: number) =>
-  invoke<RunpodQuote>("runpod_quote", { setup, gpuIndex });
-export const runpodBill = (runId: string) => invoke<RunpodBill>("runpod_bill", { runId });
-
-// Only a click in the window may call these. `runpodAgent.test.ts` checks that no agent action does.
 export const runpodSaveKey = (key: string) => invoke<void>("runpod_save_key", { key });
 export const runpodForgetKey = () => invoke<void>("runpod_forget_key");
 export const runpodStart = (quoteId: string) => invoke<void>("runpod_start", { quoteId });
 export const runpodQueue = (runId: string) => invoke<void>("runpod_queue", { runId });
 export const runpodRetryGpu = (runId: string) => invoke<void>("runpod_retry_gpu", { runId });
-export const runpodStop = (runId: string) => invoke<void>("runpod_stop", { runId });
 export const runpodExtend = (runId: string, addMinutes: number, limitUsd: number) =>
   invoke<void>("runpod_extend", { runId, addMinutes, limitUsd });
-export const runpodDropQuote = () => invoke<void>("runpod_drop_quote");
+export const runpodDropQuote = (quoteId: string) => invoke<void>("runpod_drop_quote", { quoteId });
 export const runpodSaveSetup = (setup: RunpodSetup) => invoke<RunpodSetup>("runpod_save_setup", { setup });
 export const runpodRemoveSetup = (id: string) => invoke<void>("runpod_remove_setup", { id });
 export const runpodDeleteVolume = (volumeId: string, typedName: string) =>
@@ -195,7 +266,14 @@ export const runpodRefresh = () => invoke<void>("runpod_refresh");
 export const runpodWatch = (on: boolean) => invoke<void>("runpod_watch", { on });
 /** The model's local address and key, for OpenCode only. True `mine` means this window should do the update. */
 export const runpodEndpoint = () =>
-  invoke<{ url: string; key: string; model: string; contextTokens: number; mine: boolean } | null>("runpod_endpoint");
+  invoke<{
+    url: string;
+    key: string;
+    model: string;
+    contextTokens: number;
+    images: boolean;
+    mine: boolean;
+  } | null>("runpod_endpoint");
 
 export const onRunpodChanged = (apply: (snapshot: RunpodSnapshot) => void): Promise<UnlistenFn> =>
   listen<RunpodSnapshot>(RUNPOD_CHANGED, (event) => apply(event.payload));

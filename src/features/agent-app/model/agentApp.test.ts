@@ -25,7 +25,7 @@ import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
 import { SMOKE_ACCOUNTS_KEY, setAutoAccount, setClientSeatConfig } from "../../providers/model/autoAccount";
-import { handleAgentApp, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
+import { handleAgentApp, isFreshRead, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
 const runpodAgent = vi.hoisted(() => ({
   handleRunpodAction: vi.fn(async () => ({ text: "guide" })),
@@ -161,6 +161,12 @@ describe("agent app commands", () => {
     "runpod.status",
     "runpod.gpus",
     "runpod.propose",
+    "runpod.start",
+    "runpod.extend",
+    "runpod.stop",
+    "runpod.bill",
+    "runpod.image",
+    "runpod.image.result",
   ])(
     "keeps %s out of client projects and linked checkouts",
     async (action) => {
@@ -186,13 +192,61 @@ describe("agent app commands", () => {
       "runpod.guide",
       {},
       runpodAgent.appRunpodDeps,
+      source.id,
     );
+    await handleAgentApp({ ...source, id: "mcp-123" }, "ok", "runpod.propose", {}, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      "runpod.propose", {}, runpodAgent.appRunpodDeps, undefined,
+    );
+    for (const [action, input] of [
+      ["runpod.start", { setupId: "saved", gpuIndex: 1 }],
+      ["runpod.start", { card: "old" }],
+      ["runpod.propose", { setupId: "saved" }],
+      ["runpod.extend", { run: "r", addMinutes: 60, limitUsd: 6 }],
+    ] as const) {
+      await handleAgentApp(source, "ok", action, input, host);
+      expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(action, input, runpodAgent.appRunpodDeps, source.id);
+      expect(isFreshRead(action, false)).toBe(false);
+      await expect(handleAgentApp(source, "bad", action, { ...input, chat: "other" }, host)).rejects.toThrow(/Unknown/);
+    }
+    expect(isFreshRead("runpod.status", false)).toBe(true);
     await expect(
       handleAgentApp(source, "bad", "runpod.gpus", { count: 1, extra: true }, host),
     ).rejects.toThrow("Unknown runpod.gpus fields: extra");
     await expect(
       handleAgentApp(source, "client", "runpod.guide", {}, { ...host, clientOnlyReason: "Client work only" }),
     ).rejects.toThrow("Runpod is unavailable in a client project.");
+  });
+
+  it.each([
+    ["runpod.image", { prompt: "A wren", folder: "art" }, false],
+    ["runpod.image.result", { job: "job" }, true],
+  ] as const)("uses the working folder and checks private projects for %s", async (action, input, fresh) => {
+    const { source, host } = fixture();
+    const dispatch = () => handleAgentApp(source, "id", action, input, host);
+    for (const worktreeCwd of [undefined, featureWorktree.path]) {
+      source.worktreeCwd = worktreeCwd;
+      await dispatch();
+      expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+        action, input, runpodAgent.appRunpodDeps, source.id, worktreeCwd ?? source.cwd,
+      );
+    }
+    expect(isFreshRead(action, false)).toBe(fresh);
+    expect(isFreshRead(action, true)).toBe(fresh);
+    await handleAgentApp({ ...source, id: "mcp-123" }, "id", action, input, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      action, input, runpodAgent.appRunpodDeps, undefined, featureWorktree.path,
+    );
+    await handleAgentApp({ ...source, worktreeRemoved: true }, "id", action, input, host);
+    expect(runpodAgent.handleRunpodAction).toHaveBeenLastCalledWith(
+      action, input, runpodAgent.appRunpodDeps, source.id, undefined,
+    );
+    for (const field of ["chat", "root", "cwd", "project"]) {
+      await expect(handleAgentApp(source, "bad", action, { ...input, [field]: "/other" }, host))
+        .rejects.toThrow(/Unknown/);
+    }
+    host.policy = async () => ({ version: 1, clientFolders: [], projects: { [source.cwd]: { client: true } } });
+    await expect(dispatch()).rejects.toThrow(/client project/);
   });
 
   it("offers Learn to ordinary sessions and Monos, without project overrides or invalid write IDs", async () => {

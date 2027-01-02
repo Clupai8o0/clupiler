@@ -388,6 +388,8 @@ type Props = {
   selectedDiffKind?: GitFileDiffKind;
   selectedCommitSha?: string;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   recents?: RecentProject[];
   busyProjectPaths?: Iterable<string>;
   onSelectProject?: (path: string) => void;
@@ -510,6 +512,7 @@ function SidebarComponent({
   selectedDiffKind,
   selectedCommitSha,
   textHarness,
+  textModel,
   recents = [],
   busyProjectPaths,
   onSelectProject,
@@ -2663,6 +2666,7 @@ function SidebarComponent({
             showGraph={!inset}
             compactHeader={inset}
             textHarness={textHarness}
+            textModel={textModel}
             selectedPath={selectedDiffPath}
             selectedKind={selectedDiffKind}
             selectedSha={selectedCommitSha}

@@ -15,6 +15,12 @@ vi.mock("./Composer", () => ({
     createElement("div", null, children, createElement("textarea")),
 }));
 vi.mock("../../projectHome/ui/ProjectHomeSections", () => ({ ProjectHomeSections: () => null }));
+vi.mock("../../runpod/ui/RunpodStripSlot", () => ({
+  RunpodStripSlot: ({ chat }: { chat: string }) => createElement("div", { "data-test-runpod": chat }),
+}));
+vi.mock("../../connections/ui/RemoteSession", () => ({
+  RemoteSession: ({ render }: { render: (props: { remoteSession: boolean }) => ReactNode }) => render({ remoteSession: true }),
+}));
 vi.mock("../../terminal/ui/TerminalGridBackground", () => ({ TerminalGridBackground: () => null }));
 vi.mock("../../projectHome/ui/ReadyCard", () => ({
   ReadyCard: () => createElement("div", { "data-test-ready-card": "" }),
@@ -184,6 +190,22 @@ it("keeps the docked split input and Ready card when focus changes", () => {
   render(pane);
   expect(container.querySelector("textarea")).toBe(input);
   expect(container.querySelector("[data-test-ready-card]")).not.toBeNull();
+});
+
+it.each(["split", "chat"])("only mounts Runpod above a visible local chat's composer (%s)", async (id) => {
+  const pane = props();
+  pane.session = { ...pane.session, id };
+  await act(async () => root.render(createElement(SessionPane, pane)));
+  const slot = container.querySelector("[data-test-runpod]");
+  expect(slot?.getAttribute("data-test-runpod")).toBe(id);
+  expect(slot!.compareDocumentPosition(container.querySelector("textarea")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async () => root.render(createElement(SessionPane, { ...pane, visible: false })));
+  expect(container.querySelector("[data-test-runpod]")).toBeNull();
+  await act(async () => root.render(createElement(SessionPane, {
+    ...pane, session: { ...pane.session, cwd: "remote://host/repo" },
+  })));
+  expect(container.querySelector("textarea")).not.toBeNull();
+  expect(container.querySelector("[data-test-runpod]")).toBeNull();
 });
 
 it.each(["split", "chat"])("shows the goals between the running jobs and the input (%s)", (id) => {

@@ -1,8 +1,13 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { powerTimer } from "../../power/model/powerTimers";
+import { runpodWatch } from "./runpodApi";
+import { refreshRunpod } from "./runpodStore";
+import { isOn, runRate } from "./runpodProgress";
 import type {
   RunpodGpuChoice, RunpodPhase, RunpodRun, RunpodSetup, RunpodSnapshot,
 } from "./runpodApi";
+
+export { isOn };
 
 export function money(usd: number) {
   return `$${usd.toFixed(2)}`;
@@ -33,12 +38,6 @@ export function setupSaved(setup: RunpodSetup, saved: RunpodSetup[]) {
   return saved.some((item) => (!setup.id || item.id === setup.id) && content(item) === content(setup));
 }
 
-type ActiveRun = RunpodRun & { phase: Exclude<RunpodPhase, "stopped" | "failed"> };
-
-export function isOn(run: RunpodRun | null): run is ActiveRun {
-  return !!run && run.phase !== "stopped" && run.phase !== "failed";
-}
-
 const stages: Record<RunpodPhase, string> = {
   storage: "Making storage",
   downloading: "Downloading the model",
@@ -62,21 +61,6 @@ export function stageText(phase: RunpodPhase, progress: number | null = null) {
     ? `${stages.downloading} ${percent(progress)}` : stages[phase];
 }
 
-const stepLabels = { ...stages, downloading: "Downloading", loading: "Loading" };
-const sequence = ["downloading", "waitingGpu", "starting", "loading", "ready"] as const;
-const temporarySequence = ["waitingGpu", "starting", "downloading", "loading", "ready"] as const;
-
-export function steps(phase: RunpodPhase, needsDownload: boolean, temporary?: { downloading: boolean }) {
-  let current = phase === "noStock" || phase === "queued" ? "waitingGpu" : phase;
-  if (phase === "loading" && temporary?.downloading) {
-    current = "downloading";
-  }
-  const order = temporary ? temporarySequence : sequence;
-  const at = order.findIndex((id) => id === current);
-  return order.map((id, i) => ({ id, label: stepLabels[id], current: i === at, done: i < at }))
-    .filter(({ id }) => temporary || needsDownload || id !== "downloading");
-}
-
 export function stopText(run: RunpodRun) {
   switch (run.stopReason) {
     case "user": return "You turned it off";
@@ -91,7 +75,7 @@ export function stopText(run: RunpodRun) {
 
 /** Until the model is ready, `offAt` is only the short lease that is pushed back while it loads. */
 export function timeLeft(run: RunpodRun, now: number) {
-  const at = run.phase === "ready" ? run.offAt ?? run.endBy : run.endBy;
+  const at = run.phase === "ready" ? run.offAt ?? run.endBy : Math.min(run.endBy, run.limitAt ?? Infinity);
   return minutes(Math.ceil((at - now) / 60));
 }
 
@@ -107,8 +91,7 @@ export function offText(run: RunpodRun, now: number) {
 type Reading = Pick<RunpodRun, "id" | "spentUsd">;
 
 export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previous?: Reading) {
-  const rate = run.pods.reduce((sum, pod) =>
-    pod.endedAt === null && pod.id ? sum + pod.rate : sum, 0);
+  const rate = runRate(run);
   const estimate = run.spentUsd + Math.max(0, now - snapshotNow) * rate / 3600;
   // A late snapshot can lag the display by some seconds. Hold the reading until the estimate catches up.
   // A bigger step back is real: a pod that was asked for did not come.
@@ -119,7 +102,7 @@ export function spentNow(run: RunpodRun, snapshotNow: number, now: number, previ
 // Opening the page from the chip must not restart the lifetime of a cached quote.
 const offsets = new WeakMap<RunpodSnapshot, number>();
 
-function snapshotOffset(snapshot: RunpodSnapshot | null) {
+export function snapshotOffset(snapshot: RunpodSnapshot | null) {
   if (!snapshot) {
     return 0;
   }
@@ -131,6 +114,29 @@ function snapshotOffset(snapshot: RunpodSnapshot | null) {
   return offset;
 }
 
+// Rust keeps one switch per window. The page and dialog may both be open.
+let watchers = 0;
+export function useRunpodWatch(active: boolean) {
+  useEffect(() => {
+    if (!active) {
+      if (!watchers) {
+        void runpodWatch(false).catch(() => {});
+      }
+      return;
+    }
+    watchers++;
+    if (watchers === 1) {
+      void runpodWatch(true).catch(refreshRunpod);
+    }
+    return () => {
+      watchers--;
+      if (watchers === 0) {
+        void runpodWatch(false).catch(() => {});
+      }
+    };
+  }, [active]);
+}
+
 export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean, interval: number) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const previous = useRef<Reading>(undefined);
@@ -138,8 +144,9 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
   const on = isOn(run);
   const offset = snapshotOffset(snapshot);
   const now = Date.now() / 1000 - offset;
-  const expiresAt = snapshot?.quote?.expiresAt;
-  const expiry = !on && expiresAt !== undefined && now < expiresAt ? expiresAt + offset : null;
+  // The footer can keep showing a price until the last card expires.
+  const expiresAt = snapshot?.quotes.reduce((last, card) => Math.max(last, card.expiresAt), 0) ?? 0;
+  const expiry = !on && now < expiresAt ? expiresAt + offset : null;
   useEffect(() => {
     if (active && on) {
       return powerTimer(tick, interval, "clock");
@@ -156,6 +163,30 @@ export function useRunpodClock(snapshot: RunpodSnapshot | null, active: boolean,
     previous.current = on ? { id: run.id, spentUsd: spent } : undefined;
   }, [on, run, spent]);
   return { now, offset, spent };
+}
+
+/** Mount keyed by card id. A new offer (including a replacement in the same
+ * spot) must not take a click aimed at the previous contents. */
+export function useCardGuard(expiresAt: number, snapshot: RunpodSnapshot, active = true) {
+  const [armed, setArmed] = useState(false);
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const deadline = (expiresAt + snapshotOffset(snapshot)) * 1000;
+  const expired = () => Date.now() >= deadline;
+  useEffect(() => {
+    if (!active) {
+      setArmed(false);
+      return;
+    }
+    const timer = setTimeout(() => setArmed(true), 500);
+    return () => clearTimeout(timer);
+  }, [active]);
+  useEffect(() => {
+    if (active && deadline > Date.now()) {
+      const timer = setTimeout(tick, Math.ceil(deadline - Date.now()));
+      return () => clearTimeout(timer);
+    }
+  }, [active, deadline]);
+  return { armed: active && armed, expired };
 }
 
 export function useRunpodAction() {

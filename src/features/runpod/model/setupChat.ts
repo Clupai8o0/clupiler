@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { HarnessId } from "../../sessions/model/session";
 
 /** Fired on `window` with a RunpodChatRequest; App.tsx opens the chat and sends the prompt. */
@@ -39,10 +40,28 @@ export function setupPrompt(
     need
       ? "Only ask what I left open. Don't ask again about anything I already told you."
       : "Only ask what you can't work out: the job, the model, fast or cheap, how many hours, the most I want to spend, and when it should turn itself off.",
-    "Then run `monocode app runpod.propose`. It puts a cost card on the Runpod page. I click Start there myself.",
+    "Check the balance and budget. Use `monocode app runpod.propose` and tell me the cost and warnings.",
+    "If fitsBudget is true, use runpod.start yourself with the card id. Otherwise I click Start here. Stop and wait for Clupiler to tell you it's ready. Don't poll.",
+    "When the work is done, turn it off with runpod.stop. Only stop your own run unless I ask. Use runpod.bill with the same run id and report what it cost.",
   ].join("\n");
 }
 
 export function requestRunpodChat(request: RunpodChatRequest): void {
   window.dispatchEvent(new CustomEvent(RUNPOD_CHAT_EVENT, { detail: request }));
+}
+
+export function useRunpodSetupChat(open: (request: RunpodChatRequest) => void) {
+  const last = useRef<number | null>(null);
+  useEffect(() => {
+    function receive(event: Event) {
+      const now = Date.now();
+      if (last.current !== null && now - last.current < 2_000) {
+        return;
+      }
+      last.current = now;
+      open((event as CustomEvent<RunpodChatRequest>).detail ?? {});
+    }
+    window.addEventListener(RUNPOD_CHAT_EVENT, receive);
+    return () => window.removeEventListener(RUNPOD_CHAT_EVENT, receive);
+  }, [open]);
 }

@@ -216,10 +216,11 @@ test("catalogs expose the exact Rust fields, stock, prices and supported locatio
     ["NVIDIA H100 NVL", "NVIDIA", 94, 3.19, "LOW"],
     ["AMD Instinct MI350 OAM", "AMD", 294, 5.49, "LOW"],
     ["NVIDIA B300 SXM6 AC", "NVIDIA", 288, 9.29, "LOW"],
+    ["NVIDIA GeForce RTX 4090", "NVIDIA", 24, 0.69, "HIGH"],
   ]);
   const places = (await f.call("/catalog/datacenters")).dataCenters;
   assert.deepEqual(places.map((dc) => [dc.id, dc.networkVolumeTypes.length > 0, dc.gpuAvailability.length, dc.cpuAvailability.length]), [
-    ["EUR-FAKE-1", true, 2, 1], ["US-FAKE-2", false, 3, 0],
+    ["EUR-FAKE-1", true, 3, 1], ["US-FAKE-2", false, 3, 0],
   ]);
   for (const gpu of offers) {
     assert.deepEqual(Object.keys(gpu).sort(), Object.keys(offers[0]).sort());
@@ -376,6 +377,40 @@ test("a temporary GPU downloads to its disk, then loads before vLLM serves the m
   assert.equal(state.podsMade, 1);
   assert.deepEqual(state.violations, []);
   assert.deepEqual(state.volumes, []);
+});
+
+test("a picture pod serves ComfyUI: queue, history and real PNG files", async (t) => {
+  const f = await fixture(t);
+  await f.control({ bootMs: 0, downloadMs: 0, loadMs: 0, pictureMs: 150 });
+  const body = f.temporary({
+    image: "runpod/comfyui:pinned", gpu: { id: "NVIDIA GeForce RTX 4090" }, disk: 42,
+    env: { CL_FETCH: "1", CL_MODEL: "Comfy-Org/Z-Image-Turbo" },
+  });
+  const gpu = await f.call("/pods", "POST", body);
+  await f.running(gpu.id);
+  const comfy = (path, options) => http(f.port + 1, path, options);
+  await eventually(() => comfy("/system_stats"), (value) => value.status === 200);
+  assert.equal((await comfy("/v1/models", { token: modelKey })).status, 404);
+  const graph = {
+    5: { class_type: "CLIPTextEncode", inputs: { text: "a bird" } },
+    7: { class_type: "EmptySD3LatentImage", inputs: { width: 256, height: 320, batch_size: 2 } },
+    10: { class_type: "SaveImage", inputs: {} },
+  };
+  const first = (await comfy("/prompt", { method: "POST", body: { prompt: graph } })).data.prompt_id;
+  const second = (await comfy("/prompt", { method: "POST", body: { prompt: graph } })).data.prompt_id;
+  const queue = (await comfy("/queue")).data;
+  assert.deepEqual([queue.queue_running[0][1], queue.queue_pending[0][1]], [first, second]);
+  assert.deepEqual((await comfy(`/history/${first}`)).data, {});
+  const record = await eventually(async () => (await comfy(`/history/${first}`)).data[first]);
+  const files = record.outputs[10].images;
+  assert.equal(files.length, 2);
+  const picture = await fetch(`http://127.0.0.1:${f.port + 1}/view?filename=${files[1].filename}&subfolder=&type=output`);
+  const bytes = Buffer.from(await picture.arrayBuffer());
+  assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [256, 320]);
+  assert.equal((await comfy("/prompt", { method: "POST", body: { prompt: {} } })).status, 400);
+  await f.call("/pods", "POST", { ...body, env: { ...body.env, VLLM_API_KEY: modelKey } });
+  assert.deepEqual((await f.control()).violations.map((v) => v.kind), ["bad-comfyui-graph", "model-key-in-comfyui"]);
 });
 
 test("temporary fetch and load failures keep vLLM unavailable, including for an unlisted location", async (t) => {
@@ -549,6 +584,11 @@ test("vLLM authenticates, streams, counts use, idles, fails load and disconnects
   assert.equal((await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: chat, token: "bad" })).status, 401);
   const reply = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: chat, token: modelKey });
   assert.equal(reply.data.choices[0].message.content, "Hello from the rented GPU");
+  // OpenCode sends two system messages in a row, which Qwen's chat template refuses.
+  const twoRules = { ...chat, messages: [{ role: "system", content: "one" }, { role: "system", content: "two" }, ...chat.messages] };
+  const refused = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: twoRules, token: modelKey });
+  assert.equal(refused.status, 400);
+  assert.match(JSON.stringify(refused), /System message must be at the beginning/);
   const stream = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: { ...chat, stream: true }, token: modelKey });
   assert.match(stream.headers["content-type"], /text\/event-stream/);
   const chunks = stream.text.trim().split("\n\n").map((line) => line.slice(6));
@@ -780,6 +820,8 @@ test("fake ssh forwards bytes, releases sockets on stdin EOF and SIGTERM, and re
     const taken = await command(ssh, sshArgs(local), { env });
     assert.equal(taken.code, 255);
     assert.match(taken.stderr, /port is already taken/);
+    child.stdin.write("\u0001");
+    await eventually(() => output, (value) => value === "\u0001");
     const disconnected = once(socket, "close");
     if (end === "eof") {
       child.stdin.end();
@@ -788,7 +830,7 @@ test("fake ssh forwards bytes, releases sockets on stdin EOF and SIGTERM, and re
     }
     assert.equal((await closed)[0], 0);
     await disconnected;
-    assert.equal(output, "");
+    assert.equal(output, "\u0001");
     await assert.rejects(http(local, "/"));
   }
 });

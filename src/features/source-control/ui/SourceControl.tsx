@@ -8,6 +8,8 @@ type Props = {
   showGraph?: boolean;
   compactHeader?: boolean;
   textHarness?: HarnessId;
+  /** The open chat's model, for agents with no small model of their own. */
+  textModel?: string;
   selectedPath?: string;
   selectedKind?: GitFileDiffKind;
   selectedSha?: string;
@@ -22,6 +24,7 @@ export function SourceControl({
   showGraph,
   compactHeader,
   textHarness,
+  textModel,
   selectedPath,
   selectedKind,
   selectedSha,
@@ -38,6 +41,7 @@ export function SourceControl({
         showGraph={showGraph}
         compactHeader={compactHeader}
         textHarness={textHarness}
+        textModel={textModel}
         selectedPath={selectedPath}
         selectedKind={selectedKind}
         selectedSha={selectedSha}

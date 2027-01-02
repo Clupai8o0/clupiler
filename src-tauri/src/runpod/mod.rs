@@ -4,7 +4,9 @@
 mod api;
 mod engine;
 mod link;
+mod pictures;
 mod pod;
+mod relay;
 mod rules;
 mod store;
 pub mod types;
@@ -15,16 +17,16 @@ use engine::{Engine, Shared, World, MIN_LEFT, QUEUE_WAIT};
 use link::{Keys, Link};
 use rules::Prices;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use store::{Secrets, Store, ACCOUNT_KEY, MODEL_KEY, PAST_RUNS};
+use store::{Secrets, Store, ACCOUNT_KEY, MODEL_KEY};
 use tauri::{AppHandle, Emitter, Manager};
 use types::*;
 
 const CHANGED: &str = "runpod-changed";
-const QUOTE_LIFE: i64 = 600;
+const QUOTE_LIFE: i64 = 30 * 60;
 const NO_KEY: &str = "Add your Runpod key on the Runpod page first.";
 
 fn unix_now() -> i64 {
@@ -43,8 +45,11 @@ struct Seen {
     /// Runpod does not let the key turn things off.
     refused: bool,
     unknown: Vec<UnknownPod>,
-    balance: Option<f64>,
+    /// Dollars and when we asked. A pod check may succeed even if this failed.
+    balance: Option<(f64, i64)>,
     checked_at: i64,
+    /// When `unknown` was last read. Zero when the last check failed.
+    unknown_at: i64,
     /// Windows with the page open.
     watchers: HashSet<String>,
     rev: u64,
@@ -52,6 +57,8 @@ struct Seen {
     refresh: bool,
     /// The window that puts the model in OpenCode for a run.
     menu_owner: Option<(String, String)>,
+    /// Which window is telling a chat about a run, and until when only it may.
+    telling: HashMap<String, (String, i64)>,
 }
 
 struct Service {
@@ -60,6 +67,9 @@ struct Service {
     secrets: Secrets,
     /// The account key, once read: the Keychain is asked only when a call needs it.
     key: Mutex<Option<String>>,
+    /// Share one request without holding up snapshots.
+    balance_reads: Mutex<()>,
+    pictures: pictures::Jobs,
     seen: Mutex<Seen>,
     bell: Condvar,
     /// Start, queue and key changes, one at a time.
@@ -79,6 +89,11 @@ impl Service {
             .ok_or_else(|| NO_KEY.to_string())
     }
 
+    fn balance(&self, fresh: bool) -> Result<f64, String> {
+        let _one = guard(&self.balance_reads);
+        read_balance(&self.seen, &self.cloud()?, unix_now(), fresh)
+    }
+
     fn wake(&self, refresh: bool) {
         let mut seen = guard(&self.seen);
         seen.wake = true;
@@ -90,17 +105,37 @@ impl Service {
         // The number and what it stands for are read under one lock, so they keep the same order.
         let mut seen = guard(&self.seen);
         seen.rev += 1;
-        let store = self.shared.get();
+        let mut store = self.shared.get();
+        let now = unix_now();
+        store.prune(now);
+        let mut problem = seen.problem.clone();
+        let budget = store.budget_view().unwrap_or_else(|error| {
+            problem = Some(error);
+            None
+        });
         let mut run = store.run;
         if let Some(run) = run.as_mut().filter(|run| !run.phase.over()) {
-            run.spent_usd = rules::spent(&run.pods, unix_now());
+            run.spent_usd = rules::spent(&run.pods, now);
+            run.limit_at = rules::limit_time(&run.pods, run.limit_usd, now);
         }
-        let on = run.as_ref().is_some_and(|run| run.phase == Phase::Ready);
+        let local_url = run
+            .as_ref()
+            .filter(|run| run.phase == Phase::Ready)
+            .and_then(|run| match run.quote.setup.kind {
+                Kind::Text => store.local_port.map(local_url),
+                Kind::Image => self
+                    .pictures
+                    .port(&run.id)
+                    .ok()
+                    .map(|port| format!("http://127.0.0.1:{port}")),
+            });
         Snapshot {
             rev: seen.rev,
             has_key: store.has_key,
-            balance_usd: seen.balance,
-            quote: store.quote,
+            balance_usd: seen.balance.map(|(usd, _)| usd),
+            quotes: store.quotes,
+            asks: store.asks,
+            budget,
             run,
             past: store.past,
             setups: store.setups,
@@ -120,10 +155,11 @@ impl Service {
                 })
                 .collect(),
             unknown: seen.unknown.clone(),
+            unknown_at: seen.unknown_at,
             self_stop_proven: store.self_stop_proven,
-            problem: seen.problem.clone(),
-            local_url: store.local_port.filter(|_| on).map(local_url),
-            now: unix_now(),
+            problem,
+            local_url,
+            now,
         }
     }
 
@@ -229,7 +265,7 @@ fn live_prices(cloud: &Runpod, quote: &Quote) -> Result<Prices, ApiError> {
 /// The real world behind the supervisor.
 struct Real {
     service: Arc<Service>,
-    link: Option<Link>,
+    link: Option<Arc<Link>>,
     http: ureq::Agent,
 }
 
@@ -243,7 +279,8 @@ impl Real {
         }
     }
     fn local(&self, path: &str) -> Option<String> {
-        let port = self.link.as_ref()?.port;
+        // Health and metrics must still work when every relay slot is busy.
+        let port = self.link.as_ref()?.inner_port;
         self.http
             .get(&format!("http://127.0.0.1:{port}{path}"))
             .call()
@@ -275,6 +312,15 @@ impl World for Real {
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
         self.cloud()?.exec(id, command, 15)
     }
+    fn read_log(&self, id: &str, report: impl FnOnce(ExecOut) + Send + 'static) {
+        let Ok(cloud) = self.cloud() else { return };
+        let id = id.to_string();
+        let _ = std::thread::Builder::new().spawn(move || {
+            if let Ok(out) = cloud.exec(&id, pod::ASK_LOG, 15) {
+                report(out);
+            }
+        });
+    }
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         self.cloud()?.find_queued(name)
     }
@@ -304,7 +350,7 @@ impl World for Real {
     }
     fn open_link(
         &mut self,
-        run: &str,
+        run: &Run,
         ssh: &(String, u16, String),
         host_key: &str,
     ) -> Result<(), String> {
@@ -315,26 +361,42 @@ impl World for Real {
             .get()
             .local_port
             .ok_or("No local port was chosen")?;
-        let keys = self.keys(run);
+        let keys = self.keys(&run.id);
         keys.pin(&ssh.0, ssh.1, host_key)?;
-        self.link = Some(Link::open(&keys, &ssh.0, ssh.1, &ssh.2, port)?);
+        let kind = run.quote.setup.kind;
+        let link = Arc::new(Link::open(&keys, &ssh.0, ssh.1, &ssh.2, port, kind)?);
+        if kind == Kind::Image {
+            self.service.pictures.connect(&run.id, &link);
+        }
+        self.link = Some(link);
         Ok(())
     }
     fn link_alive(&mut self) -> bool {
-        self.link.as_mut().is_some_and(Link::alive)
+        self.link.as_ref().is_some_and(|link| link.alive())
     }
     fn close_link(&mut self) {
         self.link = None;
     }
-    fn healthy(&self) -> bool {
-        self.local("/health").is_some()
+    fn healthy(&self, run: &Run) -> bool {
+        match run.quote.setup.kind {
+            Kind::Text => self.local("/health").is_some(),
+            Kind::Image => self.service.pictures.healthy(&run.id),
+        }
     }
-    fn metrics(&self) -> Option<String> {
-        self.local("/metrics")
+    fn metrics(&self, run: &Run) -> Option<rules::Metrics> {
+        match run.quote.setup.kind {
+            Kind::Text => self.local("/metrics").as_deref().map(rules::parse_metrics),
+            Kind::Image => self.service.pictures.metrics(&run.id),
+        }
     }
-    fn forget_run(&self, run: &str) {
-        self.service.forget_keys(run);
-        let _ = self.service.secrets.remove(MODEL_KEY);
+    fn forget_run(&self, run: &Run) {
+        self.service.forget_keys(&run.id);
+        match run.quote.setup.kind {
+            Kind::Text => {
+                let _ = self.service.secrets.remove(MODEL_KEY);
+            }
+            Kind::Image => self.service.pictures.forget(&run.id),
+        }
     }
 }
 
@@ -375,6 +437,8 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         shared,
         secrets,
         key: Mutex::new(None),
+        balance_reads: Mutex::new(()),
+        pictures: pictures::Jobs::default(),
         seen: Mutex::new(Seen::default()),
         bell: Condvar::new(),
         clicks: Mutex::new(()),
@@ -457,22 +521,42 @@ fn recent_run(store: &Store) -> bool {
         .is_some_and(|run| run.ended_at.is_none_or(|at| at > day_ago))
 }
 
+/// Start always asks again, even if the card was just made.
+fn read_balance(seen: &Mutex<Seen>, cloud: &Runpod, now: i64, fresh: bool) -> Result<f64, String> {
+    if let Some((usd, at)) = guard(seen).balance {
+        if !fresh && (0..20).contains(&(now - at)) {
+            return Ok(usd);
+        }
+    }
+    let usd = cloud.balance().map_err(text)?;
+    guard(seen).balance = Some((usd, now));
+    Ok(usd)
+}
+
 /// Balance and pods that are not ours. Only while someone looks, or when asked.
 fn look_around(service: &Service, engine: &Engine<Real>) {
-    let balance = service
-        .cloud()
-        .and_then(|c| c.balance().map_err(|e| e.to_string()));
+    // Reads the key from the Keychain when this is the first use.
+    let _ = service.cloud();
+    let asked_with = guard(&service.key).clone();
+    let balance = service.balance(false);
     let unknown = engine.unknown().map_err(|e| e.to_string());
     let mut seen = guard(&service.seen);
-    seen.checked_at = unix_now();
-    seen.problem = None;
-    match balance {
-        Ok(balance) => seen.balance = Some(balance),
-        Err(why) => seen.problem = Some(why),
+    // Another key may be another account. Its own look follows.
+    if *guard(&service.key) != asked_with {
+        return;
     }
+    seen.checked_at = unix_now();
+    seen.problem = balance.err();
     match unknown {
-        Ok(unknown) => seen.unknown = unknown,
-        Err(why) => seen.problem = Some(why),
+        Ok(unknown) => {
+            seen.unknown = unknown;
+            seen.unknown_at = seen.checked_at;
+        }
+        Err(why) => {
+            seen.problem = Some(why);
+            // The list stays on screen, but nothing may be worked out from it.
+            seen.unknown_at = 0;
+        }
     }
 }
 
@@ -510,6 +594,7 @@ fn first_setup() -> Setup {
             .collect::<Vec<_>>()
     };
     Setup {
+        kind: Kind::Text,
         id: "deepseek-v4-flash".into(),
         name: "DeepSeek V4 Flash (abliterated)".into(),
         model: "prem-research/DeepSeek-V4-Flash-0731-abliterated".into(),
@@ -542,20 +627,50 @@ fn first_setup() -> Setup {
 
 // Reads and proposals
 
+fn seed_setups(store: &mut Store) -> Result<(), String> {
+    if !store.seeded {
+        store.seeded = true;
+        store.install = short_id();
+        store.setups.push(first_setup());
+    }
+    if !store.pictures_seeded {
+        store.pictures_seeded = true;
+        let setup = pictures::first_setup();
+        if !store.setups.iter().any(|s| s.id == setup.id) {
+            store.setups.push(setup);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
     let service = service(&app)?;
-    if !service.shared.get().seeded {
-        service.shared.change(|store| {
-            if !store.seeded {
-                store.seeded = true;
-                store.install = short_id();
-                store.setups.push(first_setup());
-            }
-            Ok(())
-        })?;
+    let store = service.shared.get();
+    if !store.seeded || !store.pictures_seeded {
+        service.shared.change(seed_setups)?;
     }
     Ok(service.snapshot())
+}
+
+#[tauri::command]
+pub async fn runpod_balance(app: AppHandle) -> Result<f64, String> {
+    blocking(app, |service| {
+        service.cloud()?;
+        // The supervisor lists the other pods. Agents work out from both how long the money lasts.
+        if unix_now() - guard(&service.seen).checked_at > 60 {
+            let asked = unix_now();
+            service.wake(true);
+            for _ in 0..40 {
+                if guard(&service.seen).checked_at >= asked {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        service.balance(false)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -583,15 +698,22 @@ pub async fn runpod_model(
 }
 
 #[tauri::command]
-pub async fn runpod_quote(app: AppHandle, setup: Setup, gpu_index: usize) -> Result<Quote, String> {
+pub async fn runpod_quote(
+    app: AppHandle,
+    setup: Setup,
+    gpu_index: usize,
+    chat: Option<String>,
+) -> Result<Quote, String> {
+    rules::check_chat(chat.as_deref())?;
     blocking(app, move |service| {
         let account = service.shared.get().account;
-        let quote = make_quote(service, setup, gpu_index)?;
+        let mut quote = make_quote(service, setup, gpu_index)?;
+        quote.chat = chat;
         service.shared.change(|store| {
-            if store.account != account {
+            if !store.has_key || store.account != account {
                 return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
             }
-            store.quote = Some(quote.clone());
+            store.put_quote(quote.clone());
             Ok(())
         })?;
         Ok(quote)
@@ -611,23 +733,29 @@ fn make_quote(service: &Service, setup: Setup, gpu_index: usize) -> Result<Quote
     }
     let choice = rules::check_choice(&setup, gpu_index)?;
     let cloud = service.cloud()?;
-    let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
-    let newer = !setup.revision.is_empty() && setup.revision != newest.revision;
-    // A saved setup keeps its exact model version until the user makes a new one.
-    let facts = if !newer {
-        newest
-    } else {
-        cloud
-            .model_facts(&setup.model, &setup.revision)
-            .map_err(text)?
+    let (facts, newer) = match setup.kind {
+        Kind::Image => (pictures::model(&setup)?.facts(), false),
+        Kind::Text => {
+            let newest = cloud.model_facts(&setup.model, "").map_err(text)?;
+            if setup.revision.is_empty() || setup.revision == newest.revision {
+                (newest, false)
+            } else {
+                // A saved setup keeps its exact version until the user makes a new one.
+                (
+                    cloud
+                        .model_facts(&setup.model, &setup.revision)
+                        .map_err(text)?,
+                    true,
+                )
+            }
+        }
     };
     let catalog = catalog(&cloud, choice, setup.temporary).map_err(text)?;
     let mut quote = cost_card(&service.shared.get(), setup, gpu_index, facts, &catalog)?;
     if newer {
         quote.warnings.push("Hugging Face has a newer version of this model. This setup keeps the one it was made with.".into());
     }
-    let balance = cloud.balance().map_err(text)?;
-    guard(&service.seen).balance = Some(balance);
+    let balance = service.balance(false)?;
     if balance < quote.estimate_usd {
         quote.warnings.push(format!(
             "Your Runpod balance is ${balance:.2}, less than the estimate."
@@ -751,12 +879,22 @@ fn cost_card(
             "The limit is too low: it would run out before the model is ready".into()
         });
     }
-    let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
-    if facts.bytes > memory {
-        return Err("The model is larger than the memory of those GPUs".into());
-    }
-    if facts.bytes as f64 > memory as f64 * 0.8 {
-        warnings.push("Tight fit: the model fills most of the GPU memory and may not load.".into());
+    if setup.kind == Kind::Image {
+        let min = pictures::model(&setup)?.memory_gb;
+        if offer.memory_gb < min {
+            return Err(format!(
+                "This picture model needs a GPU with at least {min} GB of memory."
+            ));
+        }
+    } else {
+        let memory = u64::from(offer.memory_gb) * u64::from(choice.count) * 1_000_000_000;
+        if facts.bytes > memory {
+            return Err("The model is larger than the memory of those GPUs".into());
+        }
+        if facts.bytes as f64 > memory as f64 * 0.8 {
+            warnings
+                .push("Tight fit: the model fills most of the GPU memory and may not load.".into());
+        }
     }
     if stock == Stock::None {
         if setup.temporary && !store.self_stop_proven {
@@ -774,7 +912,8 @@ fn cost_card(
     }
     let now = unix_now();
     Ok(Quote {
-        id: short_id(),
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        chat: None,
         made_at: now,
         expires_at: now + QUOTE_LIFE,
         gpu_index,
@@ -783,6 +922,7 @@ fn cost_card(
         stock,
         data_center: place_id,
         model_bytes: facts.bytes,
+        images: facts.images,
         volume_id: own.and_then(|v| v.id.clone()),
         needs_download,
         gpu_hour,
@@ -849,6 +989,31 @@ pub async fn runpod_bill(app: AppHandle, run_id: String) -> Result<Bill, String>
     .await
 }
 
+#[tauri::command]
+pub async fn runpod_picture(
+    app: AppHandle,
+    run_id: String,
+    request: pictures::Request,
+    root: PathBuf,
+) -> Result<pictures::Answer, String> {
+    blocking(app, move |service| {
+        service.pictures.submit(service, &run_id, request, &root)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_picture_result(
+    app: AppHandle,
+    run_id: String,
+    job: String,
+) -> Result<pictures::Answer, String> {
+    blocking_quiet(app, move |service| {
+        service.pictures.result(service, &run_id, &job)
+    })
+    .await
+}
+
 // Clicks
 
 #[tauri::command]
@@ -865,6 +1030,7 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err("That does not look like a Runpod key. It starts with rpa_.".into());
         }
         let cloud = Runpod::for_key(&key);
+        let asked = unix_now();
         let balance = cloud.balance().map_err(text)?;
         let account = cloud.account().map_err(|error| match error {
             ApiError::Unauthorized(_) => {
@@ -893,15 +1059,21 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
         if service.shared.get().account != account {
             nothing_loose(service)?;
         }
+        let _reading = guard(&service.balance_reads);
+        let other = old.as_ref() != Some(&key);
+        if other {
+            // The budget was a yes for the key it was set with. Gone before the new key is
+            // saved, so a crash in between can't leave the two together.
+            service.shared.change(|store| {
+                store.clear_budget();
+                Ok(())
+            })?;
+        }
         service.secrets.set(ACCOUNT_KEY, &key)?;
+        // Held over the change, so no snapshot shows one account with the other's balance.
+        let mut seen = guard(&service.seen);
         let saved = service.shared.change(|store| {
-            store.has_key = true;
-            if store.account != account {
-                // Learned on the other account. Its storage stays in the list, marked as elsewhere.
-                store.self_stop_proven = false;
-                store.quote = None;
-                store.account = account;
-            }
+            store.change_account(Some(account));
             Ok(())
         });
         if let Err(error) = saved {
@@ -913,8 +1085,10 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err(error);
         }
         *guard(&service.key) = Some(key);
-        guard(&service.seen).unknown.clear();
-        guard(&service.seen).balance = Some(balance);
+        seen.unknown.clear();
+        seen.unknown_at = 0;
+        seen.balance = Some((balance, asked));
+        drop(seen);
         service.wake(true);
         Ok(())
     })
@@ -983,16 +1157,16 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
             "Turn the model off first. Without the key Clupiler can't stop it.",
         )?;
         nothing_loose(service)?;
+        let _reading = guard(&service.balance_reads);
         service.secrets.remove(ACCOUNT_KEY)?;
         *guard(&service.key) = None;
         let mut seen = guard(&service.seen);
         seen.balance = None;
         seen.unknown.clear();
+        seen.unknown_at = 0;
         seen.problem = None;
-        drop(seen);
         service.shared.change(|store| {
-            store.has_key = false;
-            store.quote = None;
+            store.change_account(None);
             Ok(())
         })
     })
@@ -1002,121 +1176,216 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn runpod_start(app: AppHandle, quote_id: String) -> Result<(), String> {
     blocking(app, move |service| {
-        let _one = guard(&service.clicks);
-        let store = service.shared.get();
-        let quote = store
-            .quote
-            .clone()
-            .filter(|quote| quote.id == quote_id)
-            .ok_or("That cost card is gone. Make a new one.")?;
-        let now = unix_now();
-        if quote.expires_at <= now {
-            return Err("That cost card is older than 10 minutes. Refresh the price.".into());
-        }
-        if let Some(run) = &store.run {
-            if !run.phase.over() && run.phase != Phase::NoStock {
-                return Err("A model is already on. Turn it off first.".into());
-            }
-        }
-        let cloud = service.cloud()?;
-        let (prices, balance, volumes) = std::thread::scope(|scope| {
-            let prices = scope.spawn(|| live_prices(&cloud, &quote));
-            let balance = scope.spawn(|| cloud.balance());
-            let volumes = quote.volume_id.as_ref().filter(|_| !quote.setup.temporary).map(|_| cloud.volumes());
-            (prices.join(), balance.join(), volumes.transpose())
-        });
-        let broken = |_| "The price check stopped. Try again.".to_string();
-        let prices = prices.map_err(broken)?.map_err(text)?;
-        let balance = balance.map_err(broken)?.map_err(text)?;
-        if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
-            if !there.iter().any(|volume| &volume.id == id) {
-                let own = store.volumes.iter().find(|v| v.id.as_ref() == Some(id));
-                if own.is_some_and(|v| v.asked_at + engine::UNANSWERED > now) {
-                    return Err("Runpod does not show the new storage yet. Try again in a few minutes.".into());
-                }
-                service.shared.change(|store| {
-                    store.volumes.retain(|v| v.id.as_ref() != Some(id));
-                    store.quote = None;
-                    Ok(())
-                })?;
-                return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
-            }
-        }
-        rules::still_the_price(&quote, &prices)?;
-        if balance < quote.gpu_hour {
-            return Err(format!(
-                "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
-                quote.gpu_hour
-            ));
-        }
-        if !quote.setup.temporary && quote.volume_id.is_none() {
-            let model = pod::model_key(&quote.setup);
-            no_storage_pending(&store, &model)?;
-            // Made by a run that was on when this card was written.
-            if store.storage_for(&model, pod::room_for(quote.model_bytes)).is_some() {
-                return Err("There is storage for this model by now. Refresh the price to use it.".into());
-            }
-        }
-        let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
-        service.secrets.set(MODEL_KEY, &secret)?;
-        let port = match store.local_port.filter(|port| link::port_free(*port)) {
-            Some(port) => port,
-            None => link::choose_port()?,
-        };
-        let run = Run {
-            id: short_id(),
-            phase: Phase::Storage,
-            since: now,
-            started_at: now,
-            ready_at: None,
-            ended_at: None,
-            end_by: now + i64::from(quote.setup.max_minutes) * 60,
-            limit_usd: quote.limit_usd,
-            last_active: now,
-            pods: vec![],
-            queued_id: None,
-            queued_name: None,
-            stop_wanted: None,
-            progress: None,
-            stop_reason: None,
-            note: None,
-            log: None,
-            live: Live::default(),
-            spent_usd: 0.0,
-            off_at: None,
-            off_why: None,
-            queue_asked: None,
-            quote,
-        };
-        let mut replaced = None;
-        service.shared.change(|store| {
-            // Looked at again inside the lock: the supervisor may have moved it.
-            if let Some(mut old) = store.run.take() {
-                if !old.phase.over() {
-                    if old.phase != Phase::NoStock || old.pods.iter().any(|p| p.ended_at.is_none())
-                    {
-                        return Err("A model is already on. Turn it off first.".into());
-                    }
-                    old.phase = Phase::Stopped;
-                    old.stop_reason = Some(StopReason::User);
-                    old.ended_at = Some(now);
-                }
-                replaced = Some(old.id.clone());
-                store.past.insert(0, old);
-                store.past.truncate(PAST_RUNS);
-            }
-            store.local_port = Some(port);
-            store.quote = None;
-            store.run = Some(run);
-            Ok(())
-        })?;
-        if let Some(old) = replaced {
-            service.forget_keys(&old);
-        }
-        service.wake(false);
-        Ok(())
+        start(service, &quote_id, None).map(|_| ())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn runpod_agent_start(
+    app: AppHandle,
+    quote_id: String,
+    chat: String,
+) -> Result<StartAnswer, String> {
+    blocking(app, move |service| start(service, &quote_id, Some(&chat))).await
+}
+
+/// Check both before asking Runpod and again under the store lock after it answers.
+fn start_card<'a>(
+    store: &'a Store,
+    quote_id: &str,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<&'a Quote, String> {
+    rules::check_chat(chat)?;
+    let quote = store
+        .quotes
+        .iter()
+        .find(|q| q.id == quote_id && (chat.is_none() || chat == q.chat.as_deref()))
+        .ok_or("That cost card is gone. Make a new one.")?;
+    if quote.expires_at <= now {
+        return Err("That cost card is 30 minutes old. Refresh the price.".into());
+    }
+    if !store.has_key {
+        return Err(NO_KEY.into());
+    }
+    if let Some(run) = store.run.as_ref().filter(|r| !r.phase.over()) {
+        // Only a click can replace a sold-out GPU with another one.
+        if chat.is_some()
+            || run.phase != Phase::NoStock
+            || run.pods.iter().any(|p| p.ended_at.is_none())
+        {
+            return Err("A model is already on. Turn it off first.".into());
+        }
+    }
+    if quote.gpu_index >= quote.setup.gpus.len() {
+        return Err("That GPU is missing from the card. Make a new one.".into());
+    }
+    if !(0.50..=500.0).contains(&quote.limit_usd) || quote.limit_usd != quote.setup.limit_usd {
+        return Err("The spending limit on that card is invalid. Make a new one.".into());
+    }
+    Ok(quote)
+}
+
+fn start(service: &Service, quote_id: &str, chat: Option<&str>) -> Result<StartAnswer, String> {
+    let _one = guard(&service.clicks);
+    let store = service.shared.get();
+    let quote = start_card(&store, quote_id, chat, unix_now())?;
+    let cloud = service.cloud()?;
+    let (prices, balance, volumes, account) = std::thread::scope(|scope| {
+        let prices = scope.spawn(|| live_prices(&cloud, quote));
+        let balance = scope.spawn(|| service.balance(true));
+        // Keychain and the store are separate writes. A crash between them must
+        // never let one account's cost card spend another account's money.
+        let account = scope.spawn(|| cloud.account());
+        let volumes = quote
+            .volume_id
+            .as_ref()
+            .filter(|_| !quote.setup.temporary)
+            .map(|_| cloud.volumes());
+        (
+            prices.join(),
+            balance.join(),
+            volumes.transpose(),
+            account.join(),
+        )
+    });
+    let broken = |_| "The price check stopped. Try again.".to_string();
+    let prices = prices.map_err(broken)?.map_err(text)?;
+    let balance = balance.map_err(broken)??;
+    if store.account.trim().is_empty() || account.map_err(broken)?.map_err(text)? != store.account {
+        return Err("The Runpod account changed. Save your key again and make a new card.".into());
+    }
+    if let (Some(id), Some(there)) = (&quote.volume_id, volumes.map_err(text)?) {
+        if !there.iter().any(|volume| &volume.id == id) {
+            let own = store
+                .volumes
+                .iter()
+                .find(|v| v.id.as_ref() == Some(id) && v.account == store.account);
+            if own.is_some_and(|v| v.asked_at + engine::UNANSWERED > unix_now()) {
+                return Err(
+                    "Runpod does not show the new storage yet. Try again in a few minutes.".into(),
+                );
+            }
+            service.shared.change(|store| {
+                store.remove_volume(id);
+                Ok(())
+            })?;
+            return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
+        }
+    }
+    let answer = service.shared.change(|current| {
+        let answer = start_run(current, quote, chat, &prices, balance, unix_now())?;
+        if answer.started {
+            if quote.setup.kind == Kind::Text {
+                let secret = format!("clp-{}", uuid::Uuid::new_v4().simple());
+                service.secrets.set(MODEL_KEY, &secret)?;
+            }
+            if !current.local_port.is_some_and(link::port_free) {
+                current.local_port = Some(link::choose_port()?);
+            }
+            if quote.expires_at <= unix_now() {
+                return Err("That cost card expired. Refresh the price.".into());
+            }
+        }
+        Ok(answer)
+    })?;
+    if answer.started {
+        if let Some(old) = store.run {
+            service.forget_keys(&old.id);
+        }
+        service.wake(false);
+    }
+    Ok(answer)
+}
+
+/// A budget refusal leaves the card in place for a click. Live checks fail the same way for both.
+fn start_run(
+    store: &mut Store,
+    quote: &Quote,
+    chat: Option<&str>,
+    prices: &Prices,
+    balance: f64,
+    now: i64,
+) -> Result<StartAnswer, String> {
+    if start_card(store, &quote.id, chat, now)? != quote {
+        return Err("That cost card changed. Check the new card.".into());
+    }
+    rules::still_the_price(quote, prices)?;
+    if !balance.is_finite() || balance < quote.gpu_hour {
+        return Err(format!(
+            "Your Runpod balance is ${balance:.2}. Runpod wants at least one hour of the GPU (${:.2}).",
+            quote.gpu_hour
+        ));
+    }
+    if !quote.setup.temporary && quote.volume_id.is_none() {
+        let model = pod::model_key(&quote.setup);
+        no_storage_pending(store, &model)?;
+        if store
+            .storage_for(&model, pod::room_for(quote.model_bytes))
+            .is_some()
+        {
+            return Err(
+                "There is storage for this model by now. Refresh the price to use it.".into(),
+            );
+        }
+    }
+    let mut run = Run::new(short_id(), quote.clone(), now);
+    if chat.is_some() {
+        let kept = quote.volume_id.as_ref().is_some_and(|id| {
+            store
+                .volumes
+                .iter()
+                .any(|v| v.account == store.account && v.id.as_ref() == Some(id))
+        });
+        let why = budget_refusal(store, quote.limit_usd)?.or_else(|| {
+            (!quote.setup.temporary && !kept).then(|| {
+                format!(
+                    "Keeping the model costs ${:.2} a month, so that needs a click.",
+                    quote.storage_month
+                )
+            })
+        });
+        if let Some(why) = why {
+            return Ok(StartAnswer {
+                started: false,
+                run_id: None,
+                why: Some(why),
+            });
+        }
+        run.agent_usd = run.limit_usd;
+        run.budget_id = Some(store.budget.as_ref().ok_or("No budget is set.")?.id.clone());
+    }
+    if let Some(mut old) = store.run.take() {
+        if !old.phase.over() {
+            old.set_phase(Phase::Stopped, now);
+            old.stop_reason = Some(StopReason::User);
+            old.ended_at = Some(now);
+            old.spent_usd = rules::spent(&old.pods, now);
+        }
+        store.archive(old)?;
+    }
+    store.quotes.retain(|q| q.id != quote.id);
+    let id = run.id.clone();
+    store.started_by_budget = chat.map(|_| id.clone());
+    store.run = Some(run);
+    Ok(StartAnswer {
+        started: true,
+        run_id: Some(id),
+        why: None,
+    })
+}
+
+fn budget_refusal(store: &Store, needed: f64) -> Result<Option<String>, String> {
+    let Some(view) = store.budget_view()? else {
+        return Ok(Some("No budget is set.".into()));
+    };
+    Ok((needed > view.left_usd).then(|| {
+        format!(
+            "This needs ${needed:.2} and the budget has ${:.2} left.",
+            view.left_usd
+        )
+    }))
 }
 
 /// Changes the current run under the lock, then tells the supervisor.
@@ -1159,8 +1428,7 @@ pub async fn runpod_queue(app: AppHandle, run_id: String) -> Result<(), String> 
             ));
             run.queued_id = None;
             run.queue_asked = None;
-            run.phase = Phase::Queued;
-            run.since = now;
+            run.set_phase(Phase::Queued, now);
             run.note = None;
             run.end_by = now + QUEUE_WAIT;
             Ok(())
@@ -1178,8 +1446,7 @@ pub async fn runpod_retry_gpu(app: AppHandle, run_id: String) -> Result<(), Stri
                 return Err("There is nothing to try again".into());
             }
             let now = unix_now();
-            run.phase = Phase::WaitingGpu;
-            run.since = now;
+            run.set_phase(Phase::WaitingGpu, now);
             // Nothing was on while it waited. The spending limit stays as it was.
             run.end_by = now + i64::from(run.quote.setup.max_minutes) * 60;
             run.note = None;
@@ -1217,24 +1484,234 @@ pub async fn runpod_extend(
     limit_usd: f64,
 ) -> Result<(), String> {
     blocking(app, move |service| {
-        with_run(service, &run_id, |run, _| {
-            if matches!(run.phase, Phase::Stopping | Phase::Queued) || run.stop_wanted.is_some() {
-                return Err("It is turning off".into());
+        service
+            .shared
+            .change(|store| extend(store, &run_id, add_minutes, limit_usd, None, unix_now()))?;
+        service.wake(false);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_agent_extend(
+    app: AppHandle,
+    run_id: String,
+    add_minutes: u32,
+    limit_usd: f64,
+    chat: String,
+) -> Result<ExtendAnswer, String> {
+    blocking(app, move |service| {
+        let answer = service.shared.change(|store| {
+            extend(
+                store,
+                &run_id,
+                add_minutes,
+                limit_usd,
+                Some(&chat),
+                unix_now(),
+            )
+        })?;
+        if answer.done {
+            service.wake(false);
+        }
+        Ok(answer)
+    })
+    .await
+}
+
+/// A click (including Yes on an ask) never changes the part the budget pays for.
+fn extend(
+    store: &mut Store,
+    run_id: &str,
+    add_minutes: u32,
+    limit_usd: f64,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<ExtendAnswer, String> {
+    rules::check_chat(chat)?;
+    let run = store
+        .run
+        .as_ref()
+        .filter(|r| r.id == run_id)
+        .ok_or("That run is already over")?;
+    let (end_by, limit) = rules::apply_extend(run, add_minutes, limit_usd, now)?;
+    let grant = if let Some(chat) = chat {
+        let (raise, granted) = rules::agent_raise(run, limit)?;
+        let budget_id = store.budget.as_ref().map(|b| &b.id);
+        let why = budget_refusal(store, raise)?.or_else(|| {
+            if run.budget_id.is_some() && run.budget_id.as_ref() != budget_id {
+                Some("This run used another budget, so that needs a click.".into())
+            } else if raise == 0.0
+                && (run.budget_id.as_ref() != budget_id
+                    || store.started_by_budget.as_deref() != Some(run_id))
+            {
+                Some("This budget didn't start the run, so more time needs a click.".into())
+            } else {
+                None
             }
-            let (end_by, limit) = rules::apply_extend(run, add_minutes, limit_usd, unix_now())?;
-            run.end_by = end_by;
-            run.limit_usd = limit;
+        });
+        store.asks.retain(|ask| ask.run_id != run_id);
+        if let Some(why) = why {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            store.asks.push(Ask {
+                id: id.clone(),
+                chat: chat.into(),
+                made_at: now,
+                expires_at: now + QUOTE_LIFE,
+                run_id: run_id.into(),
+                add_minutes,
+                limit_usd: limit,
+            });
+            return Ok(ExtendAnswer {
+                done: false,
+                ask_id: Some(id),
+                why: Some(why),
+            });
+        }
+        Some((granted, budget_id.ok_or("No budget is set.")?.clone()))
+    } else {
+        None
+    };
+    let run = store.run.as_mut().ok_or("That run is already over")?;
+    if let Some((agent_usd, budget_id)) = grant {
+        run.agent_usd = agent_usd;
+        run.budget_id = Some(budget_id);
+    }
+    run.end_by = end_by;
+    run.limit_usd = limit;
+    Ok(ExtendAnswer {
+        done: true,
+        ask_id: None,
+        why: None,
+    })
+}
+
+fn answer_ask(store: &mut Store, ask_id: &str, yes: bool, now: i64) -> Result<(), String> {
+    let at = store
+        .asks
+        .iter()
+        .position(|a| a.id == ask_id)
+        .ok_or("That request is gone.")?;
+    let ask = store.asks.remove(at);
+    if yes {
+        if ask.expires_at <= now {
+            return Err("That request expired. Ask again.".into());
+        }
+        extend(
+            store,
+            &ask.run_id,
+            ask.add_minutes,
+            ask.limit_usd,
+            None,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn runpod_answer_ask(app: AppHandle, ask_id: String, yes: bool) -> Result<(), String> {
+    blocking(app, move |service| {
+        service
+            .shared
+            .change(|store| answer_ask(store, &ask_id, yes, unix_now()))?;
+        if yes {
+            service.wake(false);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_set_budget(app: AppHandle, amount_usd: f64) -> Result<(), String> {
+    blocking(app, move |service| {
+        let _one = guard(&service.clicks);
+        service.cloud()?;
+        service
+            .shared
+            .change(|store| store.set_budget(amount_usd, unix_now()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_clear_budget(app: AppHandle) -> Result<(), String> {
+    blocking(app, |service| {
+        service.shared.change(|store| {
+            store.clear_budget();
             Ok(())
         })
     })
     .await
 }
 
+/// A chat hears once that its GPU is ready, or how it ended if it was never told that. Not about
+/// something from days ago.
+fn to_tell<'a>(store: &'a mut Store, run_id: &str, now: i64) -> Option<&'a mut Run> {
+    let mut runs = store.run.iter_mut().chain(&mut store.past);
+    runs.find(|run| run.id == run_id).filter(|run| {
+        let due = run.phase == Phase::Ready
+            || (run.phase.over() && run.ended_at.is_none_or(|at| at + 86_400 > now));
+        due && !run.told && run.chat.is_some()
+    })
+}
+
+/// The chat has the message. That also counts when the GPU is turning off by now.
+fn told(store: &mut Store, run_id: &str) -> bool {
+    let mut runs = store.run.iter_mut().chain(&mut store.past);
+    runs.find(|run| run.id == run_id && run.chat.is_some() && !run.told)
+        .map(|run| run.told = true)
+        .is_some()
+}
+
+/// One window at a time. If it closes before the chat has the message, another one may after a minute.
+fn claim_telling(
+    telling: &mut HashMap<String, (String, i64)>,
+    run_id: &str,
+    window: &str,
+    now: i64,
+) -> bool {
+    telling.retain(|_, (_, until)| *until > now);
+    if telling
+        .get(run_id)
+        .is_some_and(|(owner, _)| owner != window)
+    {
+        return false;
+    }
+    telling.insert(run_id.into(), (window.into(), now + 60));
+    true
+}
+
 #[tauri::command]
-pub async fn runpod_drop_quote(app: AppHandle) -> Result<(), String> {
-    blocking(app, |service| {
+pub async fn runpod_told(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    run_id: String,
+    done: bool,
+) -> Result<bool, String> {
+    blocking_quiet(app.clone(), move |service| {
+        let now = unix_now();
+        if !done {
+            let mut seen = guard(&service.seen);
+            return Ok(to_tell(&mut service.shared.get(), &run_id, now).is_some()
+                && claim_telling(&mut seen.telling, &run_id, window.label(), now));
+        }
+        let first = service.shared.change(|store| Ok(told(store, &run_id)))?;
+        if first {
+            service.publish(&app);
+        }
+        Ok(first)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runpod_drop_quote(app: AppHandle, quote_id: String) -> Result<(), String> {
+    blocking(app, move |service| {
         service.shared.change(|store| {
-            store.quote = None;
+            store.quotes.retain(|q| q.id != quote_id);
             Ok(())
         })
     })
@@ -1301,13 +1778,7 @@ pub async fn runpod_delete_volume(
         no_run(service, "Turn the model off before deleting storage.")?;
         service.cloud()?.delete_volume(&volume_id).map_err(text)?;
         service.shared.change(|store| {
-            store
-                .volumes
-                .retain(|v| v.id.as_deref() != Some(volume_id.as_str()));
-            let used = |quote: &Quote| quote.volume_id.as_deref() == Some(volume_id.as_str());
-            if store.quote.as_ref().is_some_and(used) {
-                store.quote = None;
-            }
+            store.remove_volume(&volume_id);
             Ok(())
         })
     })
@@ -1343,6 +1814,7 @@ pub struct Endpoint {
     url: String,
     key: String,
     model: String,
+    images: bool,
     context_tokens: u32,
     mine: bool,
 }
@@ -1357,7 +1829,10 @@ pub async fn runpod_endpoint(
     let open: Vec<String> = app.webview_windows().into_keys().collect();
     blocking_quiet(app, move |service| {
         let store = service.shared.get();
-        let Some(run) = store.run.filter(|run| run.phase == Phase::Ready) else {
+        let Some(run) = store
+            .run
+            .filter(|run| run.phase == Phase::Ready && run.quote.setup.kind == Kind::Text)
+        else {
             return Ok(None);
         };
         let port = store.local_port.ok_or("No local port was chosen")?;
@@ -1375,8 +1850,10 @@ pub async fn runpod_endpoint(
         }
         Ok(Some(Endpoint {
             url: local_url(port),
-            key,
+            // Only the window that does the update needs it.
+            key: if taken { String::new() } else { key },
             model: pod::served_name(&run.quote.setup),
+            images: pod::accepts_images(&run.quote),
             context_tokens: run.quote.setup.context_tokens,
             mine: !taken,
         }))
@@ -1399,7 +1876,7 @@ async fn blocking_quiet<T: Send + 'static>(
 mod tests {
     use super::*;
 
-    fn card_inputs() -> (Setup, ModelFacts, Catalog) {
+    pub(super) fn card_inputs() -> (Setup, ModelFacts, Catalog) {
         let mut setup = first_setup();
         setup.volume_gb = 0;
         let facts = ModelFacts {
@@ -1407,6 +1884,7 @@ mod tests {
             revision: setup.revision.clone(),
             bytes: 100_000_000_000,
             files: 20,
+            images: false,
             license: None,
         };
         let gpu = setup.gpus[0].id.clone();
@@ -1455,11 +1933,168 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_setup_is_added_once_even_to_an_old_store() {
+        let mut store: Store = serde_json::from_value(serde_json::json!({
+            "install": "mac", "seeded": true, "setups": []
+        }))
+        .unwrap();
+        seed_setups(&mut store).unwrap();
+        assert_eq!(store.install, "mac");
+        assert_eq!(store.setups, [pictures::first_setup()]);
+        store.setups.clear();
+        let mut store: Store =
+            serde_json::from_value(serde_json::to_value(store).unwrap()).unwrap();
+        seed_setups(&mut store).unwrap();
+        assert!(store.setups.is_empty());
+        let mut fresh = Store::default();
+        seed_setups(&mut fresh).unwrap();
+        seed_setups(&mut fresh).unwrap();
+        assert_eq!(fresh.setups, [first_setup(), pictures::first_setup()]);
+    }
+
+    #[test]
+    fn picture_cards_use_the_three_pinned_sizes_and_the_listed_gpu_minimum() {
+        let setup = pictures::first_setup();
+        let facts = pictures::model(&setup).unwrap().facts();
+        assert_eq!((facts.files, facts.bytes), (3, 20_690_152_836));
+        let (_, _, mut catalog) = card_inputs();
+        let gpu = catalog.offer.as_mut().unwrap();
+        gpu.id = setup.gpus[0].id.clone();
+        gpu.memory_gb = 16;
+        let card = cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(card.model_bytes, facts.bytes);
+        assert_eq!(card.ready_minutes, rules::ready_minutes(facts.bytes, true));
+        assert_eq!(card.disk_hour, 42.0 * 0.2 / 730.0);
+        assert!(card.warnings.is_empty());
+        assert!(!card.images && !pod::accepts_images(&card));
+        catalog.offer.as_mut().unwrap().memory_gb = 15;
+        assert!(cost_card(&Store::default(), setup, 0, facts, &catalog)
+            .unwrap_err()
+            .contains("16 GB"));
+    }
+
+    #[test]
+    fn cards_replace_by_chat_or_page_then_expire_or_fall_off_oldest_first() {
+        let (setup, facts, catalog) = card_inputs();
+        let mut store = Store::default();
+        let card = cost_card(&store, setup, 0, facts, &catalog).unwrap();
+        let now = card.made_at;
+        for (chat, id) in [
+            (None, "page"),
+            (Some("chat"), "one"),
+            (None, "page2"),
+            (Some("chat"), "two"),
+        ] {
+            store.put_quote(Quote {
+                id: id.into(),
+                chat: chat.map(String::from),
+                ..card.clone()
+            });
+        }
+        assert_eq!(
+            store.quotes.iter().map(|q| &q.id).collect::<Vec<_>>(),
+            ["page2", "two"]
+        );
+        for i in 0..7 {
+            store.put_quote(Quote {
+                id: i.to_string(),
+                chat: Some(i.to_string()),
+                made_at: now + 1,
+                expires_at: now + 1801,
+                ..card.clone()
+            });
+        }
+        store.prune(now);
+        assert_eq!(store.quotes.len(), 8);
+        assert_eq!(store.quotes[0].id, "two");
+        store.prune(now + 1800);
+        assert_eq!(store.quotes.len(), 7);
+        store.prune(now + 1801);
+        assert!(store.quotes.is_empty());
+    }
+
+    #[test]
+    fn a_budget_needs_a_key_an_account_and_whole_cents() {
+        let mut store = Store::default();
+        assert!(store.set_budget(10.0, 0).is_err());
+        store.has_key = true;
+        assert!(store.set_budget(10.0, 0).is_err());
+        store.change_account(Some("account".into()));
+        for invalid in [0.99, 1.00001, 1.234, 500.01, f64::NAN, f64::INFINITY, -1.0] {
+            assert!(store.set_budget(invalid, 0).is_err());
+            assert!(store.budget.is_none());
+        }
+        for amount in [1.0, 1.01, 1.13, 4.10, 500.0] {
+            store.set_budget(amount, 5).unwrap();
+            assert_eq!(store.budget_view().unwrap().unwrap().left_usd, amount);
+        }
+        store.change_account(None);
+        assert!(store.set_budget(10.0, 0).is_err());
+    }
+
+    pub(super) fn test_service(dir: &std::path::Path) -> Service {
+        let dir = dir.to_path_buf();
+        Service {
+            shared: Shared::open(dir.join("runpod.json")).unwrap(),
+            secrets: Secrets::File(dir.join("secrets")),
+            _one: FileLock::require(&dir.join("app.lock"), Duration::from_secs(1)).unwrap(),
+            key: Mutex::default(),
+            balance_reads: Mutex::default(),
+            pictures: pictures::Jobs::default(),
+            seen: Mutex::default(),
+            bell: Condvar::new(),
+            clicks: Mutex::default(),
+            dir,
+        }
+    }
+
+    #[test]
+    fn snapshots_show_only_live_cards_and_the_budget_totals_and_a_new_account_clears_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let (setup, facts, catalog) = card_inputs();
+        let quote = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap();
+        let now = quote.made_at;
+        service
+            .shared
+            .change(|store| {
+                store.change_account(Some("mine".into()));
+                store.set_budget(2.0, now)?;
+                store.run = Some(Run::new("run".into(), quote.clone(), now));
+                store.put_quote(quote);
+                extend(store, "run", 1, 18.0, Some("chat"), now)?;
+                store.change_account(Some("mine".into()));
+                Ok(())
+            })
+            .unwrap();
+        let value = serde_json::to_value(service.snapshot()).unwrap();
+        assert!(value.get("quote").is_none());
+        assert_eq!(value["quotes"][0]["expiresAt"], now + 1800);
+        assert_eq!(value["asks"][0]["runId"], "run");
+        assert_eq!(value["asks"][0]["addMinutes"], 1);
+        assert_eq!(value["asks"][0]["limitUsd"], 18.0);
+        assert_eq!(value["run"]["agentUsd"], 0.0);
+        assert_eq!(value["run"]["told"], false);
+        assert_eq!(
+            value["budget"],
+            serde_json::json!({
+                "amountUsd": 2.0, "usedUsd": 0.0, "leftUsd": 2.0, "setAt": now
+            })
+        );
+        for account in [None, Some("another".into())] {
+            let mut store = service.shared.get();
+            store.change_account(account);
+            assert!(store.quotes.is_empty() && store.asks.is_empty() && store.budget.is_none());
+        }
+    }
+
+    #[test]
     fn a_temporary_card_charges_the_full_time_on_the_gpu_and_the_dearest_disk() {
         let (mut setup, facts, mut catalog) = card_inputs();
         setup.temporary = true;
         catalog.cpus.clear();
         let card = cost_card(&Store::default(), setup.clone(), 0, facts.clone(), &catalog).unwrap();
+        assert_eq!(card.expires_at - card.made_at, 30 * 60);
         assert_eq!(card.setup.volume_gb, 130);
         assert!(card.data_center.is_empty());
         assert_eq!(card.stock, Stock::High);
@@ -1561,10 +2196,11 @@ mod tests {
     }
 
     #[test]
-    fn both_pods_have_valid_bash_and_only_the_cpu_installs_the_downloader() {
+    fn all_pods_have_valid_bash_and_can_install_the_downloader_if_missing() {
         let download = pod::download_command();
         let serve = pod::serve_command();
-        for command in [&download, &serve] {
+        let comfy = pod::comfy_command();
+        for command in [&download, &serve, &comfy] {
             let result = std::process::Command::new("bash")
                 .arg("-n")
                 .args(&command[1..])
@@ -1572,14 +2208,14 @@ mod tests {
                 .unwrap();
             assert!(result.success());
             assert!(command[2].contains("snapshot_download("));
+            assert!(command[2].contains("allow_patterns=allowed"));
+            assert!(command[2].contains("pip install --break-system-packages"));
+            assert!(command[2].contains("huggingface_hub==2.9.0"));
             assert!(
                 command[2].find("tell(state=\"downloading\"").unwrap()
                     < command[2].find("files = wanted_files()").unwrap()
             );
         }
-        assert!(download[2].contains("pip install"));
-        assert!(!serve[2].contains("pip install"));
-        let script = &serve[2];
         let order = [
             "lease.py guard",
             "CL_FETCH",
@@ -1588,9 +2224,15 @@ mod tests {
             "if ! fetch",
             "$CL_DIR/.complete",
         ];
-        for pair in order.windows(2) {
-            assert!(script.find(pair[0]).unwrap() < script.find(pair[1]).unwrap());
+        for script in [&serve[2], &comfy[2]] {
+            for pair in order.windows(2) {
+                assert!(script.find(pair[0]).unwrap() < script.find(pair[1]).unwrap());
+            }
+            assert!(script.contains("PermitOpen 127.0.0.1:8000"));
         }
-        assert!(script.contains("HF_HUB_OFFLINE=\"1\""));
+        assert!(serve[2].contains("HF_HUB_OFFLINE=\"1\""));
+        assert!(comfy[2].contains("--disable-all-custom-nodes --disable-api-nodes"));
+        assert!(comfy[2].contains("unset RUNPOD_API_KEY PUBLIC_KEY VLLM_API_KEY"));
+        assert!(!comfy[2].contains("vllm"));
     }
 }

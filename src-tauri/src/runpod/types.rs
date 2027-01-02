@@ -13,10 +13,20 @@ pub struct GpuChoice {
     pub args: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Text,
+    Image,
+}
+
 /// A setup the user can save and start again.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Setup {
+    #[serde(default)]
+    pub kind: Kind,
     #[serde(default)]
     pub id: String,
     pub name: String,
@@ -113,6 +123,7 @@ pub struct ModelFacts {
     pub revision: String,
     pub bytes: u64,
     pub files: u32,
+    pub images: bool,
     pub license: Option<String>,
 }
 
@@ -121,6 +132,9 @@ pub struct ModelFacts {
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
     pub id: String,
+    /// The chat that asked, or None for the Runpod page.
+    #[serde(default)]
+    pub chat: Option<String>,
     pub made_at: i64,
     pub expires_at: i64,
     pub setup: Setup,
@@ -132,6 +146,8 @@ pub struct Quote {
     /// Empty for a temporary run: nothing ties it to a place, so Runpod picks one.
     pub data_center: String,
     pub model_bytes: u64,
+    #[serde(default)]
+    pub images: bool,
     /// Our volume that already holds this model, when there is one.
     pub volume_id: Option<String>,
     pub needs_download: bool,
@@ -174,6 +190,26 @@ impl Phase {
     pub fn over(self) -> bool {
         matches!(self, Phase::Stopped | Phase::Failed)
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Storage,
+    Downloading,
+    WaitingGpu,
+    Queued,
+    Starting,
+    Loading,
+    Ready,
+    Stopping,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StepAt {
+    pub step: Step,
+    pub at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -237,19 +273,81 @@ pub struct Live {
     pub linked: bool,
 }
 
-/// One start of a setup, from the click to the end.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    pub id: String,
+    pub account: String,
+    pub amount_usd: f64,
+    pub set_at: i64,
+    /// The part already spent by runs no longer in the history.
+    pub settled_usd: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetView {
+    pub amount_usd: f64,
+    pub used_usd: f64,
+    pub left_usd: f64,
+    pub set_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    pub id: String,
+    pub chat: String,
+    pub made_at: i64,
+    pub expires_at: i64,
+    pub run_id: String,
+    pub add_minutes: u32,
+    pub limit_usd: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAnswer {
+    pub started: bool,
+    pub run_id: Option<String>,
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtendAnswer {
+    pub done: bool,
+    pub ask_id: Option<String>,
+    pub why: Option<String>,
+}
+
+/// One start of a setup, from the cost card to the end.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
+    #[serde(default)]
+    pub chat: Option<String>,
+    /// The part of the limit granted by the agent budget.
+    #[serde(default)]
+    pub agent_usd: f64,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    /// A pod was asked for and never seen, so what it cost is not known.
+    #[serde(default)]
+    pub unseen: bool,
+    #[serde(default)]
+    pub told: bool,
     pub quote: Quote,
     pub phase: Phase,
+    #[serde(default)]
+    pub steps: Vec<StepAt>,
     /// When the phase began.
     pub since: i64,
     pub started_at: i64,
     pub ready_at: Option<i64>,
     pub ended_at: Option<i64>,
-    /// The time the user allowed, moved only by their click.
+    /// The time allowed by a click or the budget.
     pub end_by: i64,
     pub limit_usd: f64,
     /// Last use or loading step seen.
@@ -264,6 +362,11 @@ pub struct Run {
     pub stop_wanted: Option<StopReason>,
     /// 0 to 1 while downloading.
     pub progress: Option<f64>,
+    /// 0 to 1 while loading the weights into GPU memory.
+    #[serde(default)]
+    pub loaded: Option<f64>,
+    #[serde(default)]
+    pub warming: bool,
     pub stop_reason: Option<StopReason>,
     /// Plain words for the user: what went wrong, or what is happening now.
     pub note: Option<String>,
@@ -271,6 +374,9 @@ pub struct Run {
     pub log: Option<String>,
     pub live: Live,
     pub spent_usd: f64,
+    /// When the spending limit turns it off at today's rate. Worked out for each snapshot.
+    #[serde(default)]
+    pub limit_at: Option<i64>,
     /// When it turns off if nobody uses it.
     pub off_at: Option<i64>,
     /// What `off_at` comes from: no use, the time or the limit.
@@ -279,6 +385,84 @@ pub struct Run {
     /// When the queue was last asked for a place.
     #[serde(default)]
     pub queue_asked: Option<i64>,
+}
+
+impl Run {
+    pub fn new(id: String, quote: Quote, now: i64) -> Self {
+        let mut run = Self {
+            id,
+            chat: quote.chat.clone(),
+            agent_usd: 0.0,
+            budget_id: None,
+            unseen: false,
+            told: false,
+            phase: Phase::Storage,
+            steps: vec![],
+            since: now,
+            started_at: now,
+            ready_at: None,
+            ended_at: None,
+            end_by: now + i64::from(quote.setup.max_minutes) * 60,
+            limit_usd: quote.limit_usd,
+            last_active: now,
+            pods: vec![],
+            queued_id: None,
+            queued_name: None,
+            stop_wanted: None,
+            progress: None,
+            loaded: None,
+            warming: false,
+            stop_reason: None,
+            note: None,
+            log: None,
+            live: Live::default(),
+            spent_usd: 0.0,
+            limit_at: None,
+            off_at: None,
+            off_why: None,
+            queue_asked: None,
+            quote,
+        };
+        run.set_phase(Phase::Storage, now);
+        run
+    }
+
+    /// A temporary download shares the Loading phase but has its own start time.
+    pub fn set_phase(&mut self, phase: Phase, since: i64) {
+        self.phase = phase;
+        self.since = since;
+        if phase != Phase::Loading || self.progress.is_some() {
+            self.loaded = None;
+            self.warming = false;
+        }
+        let step = match phase {
+            Phase::Storage => Step::Storage,
+            Phase::Downloading => Step::Downloading,
+            Phase::WaitingGpu | Phase::NoStock => Step::WaitingGpu,
+            Phase::Queued => Step::Queued,
+            Phase::Starting => Step::Starting,
+            Phase::Loading if self.progress.is_some() => Step::Downloading,
+            Phase::Loading => Step::Loading,
+            Phase::Ready => Step::Ready,
+            Phase::Stopping => Step::Stopping,
+            Phase::Stopped | Phase::Failed => return,
+        };
+        // The link can open before the download. The pod can also correct our load time.
+        if matches!(step, Step::Downloading | Step::Loading)
+            && self.steps.last().is_some_and(|s| s.step == Step::Loading)
+        {
+            self.steps.pop();
+        }
+        if self.steps.last().is_some_and(|s| s.step == step) {
+            return;
+        }
+        // After a lost answer we may have first seen the GPU after loading began.
+        for earlier in self.steps.iter_mut().rev().take_while(|s| s.at > since) {
+            earlier.at = since;
+        }
+        self.steps.push(StepAt { step, at: since });
+        self.steps.drain(..self.steps.len().saturating_sub(32));
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -312,13 +496,16 @@ pub struct Snapshot {
     pub rev: u64,
     pub has_key: bool,
     pub balance_usd: Option<f64>,
-    pub quote: Option<Quote>,
+    pub quotes: Vec<Quote>,
+    pub asks: Vec<Ask>,
+    pub budget: Option<BudgetView>,
     pub run: Option<Run>,
     /// Newest first, at most 20.
     pub past: Vec<Run>,
     pub setups: Vec<Setup>,
     pub volumes: Vec<Volume>,
     pub unknown: Vec<UnknownPod>,
+    pub unknown_at: i64,
     /// A pod has shown that it can set its own stop time.
     pub self_stop_proven: bool,
     /// Runpod could not be reached or refused the key.

@@ -2,6 +2,10 @@
   "name": "runpod-chat",
   "timeoutMs": 240000,
   "env": {
+    "XDG_DATA_HOME": "{{project}}-oc/data",
+    "XDG_CONFIG_HOME": "{{project}}-oc/config",
+    "XDG_STATE_HOME": "{{project}}-oc/state",
+    "XDG_CACHE_HOME": "{{project}}-oc/cache",
     "MONOCODE_RUNPOD_API_BASE": "http://127.0.0.1:43871/v2",
     "MONOCODE_RUNPOD_HUB_BASE": "http://127.0.0.1:43871/hub",
     "RUNPOD_FAKE_VLLM_PORT": "43872"

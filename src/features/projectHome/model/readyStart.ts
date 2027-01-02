@@ -7,7 +7,7 @@ import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES, clientHarnessNames } from "../../orchestration/model/modelRoles";
 import { supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
-import { newChatRuntimeMode } from "../../sessions/model/session";
+import { newChatRuntimeMode, newDefaultSession } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
 import { markReadyStarted, readyItems } from "./readyList";
 import type { ReadyItem } from "./types";
@@ -40,12 +40,41 @@ export function readySessionId(item: ReadyItem): string {
   return item.id.replace(/^ready-/, "app-");
 }
 
+/**
+ * Nobody picked a bug report's model: it is what a new chat used when the bug
+ * was reported. That one can be gone by now (a rented model that was turned
+ * off), so the fix then starts on what a new chat uses today.
+ */
+async function withModelThatExists(item: ReadyItem): Promise<ReadyItem["launch"]> {
+  const { launch } = item;
+  if (item.reason !== "bug") {
+    return launch;
+  }
+  if (!isHarnessAvailable(launch.harness)) {
+    await probeHarnessAvailability();
+  }
+  const usable = ({ harness, model }: Pick<ReadyItem["launch"], "harness" | "model">) =>
+    isHarnessAvailable(harness) &&
+    !isProviderHidden(launch.cwd, harness) &&
+    !isProviderHidden(launch.worktreeCwd, harness) &&
+    (!model || supportsExactModel(harness, model));
+  if (usable(launch)) {
+    return launch;
+  }
+  await refreshHarnessCatalogs([launch.harness]);
+  if (usable(launch)) {
+    return launch;
+  }
+  const { harness, model, modelSettings } = newDefaultSession(launch.cwd);
+  return { ...launch, harness, model, modelSettings };
+}
+
 /** A suggestion can outlive the access and provider settings it was made under. */
 export async function checkedReadyLaunch(
   item: ReadyItem,
   sourceCwd?: string,
 ): Promise<ReadyItem["launch"]> {
-  const { launch } = item;
+  const launch = await withModelThatExists(item);
   const { cwd, harness, worktreeCwd } = launch;
   if (
     pathKey(item.project) !== pathKey(cwd) ||

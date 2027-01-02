@@ -1,5 +1,6 @@
 import { recordMessage, type MessageParty } from "../../messages/model/messageLog";
 import { isMcpSource, mcpCeiling } from "./mcpAccess";
+import { isPictureAction, RUNPOD_FIELDS } from "../../runpod/model/runpodActions";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { dangerGuarded } from "../../../integrations/harness/core/dangerGuard";
 import { IS_WIN } from "../../../platform/tauri/platform";
@@ -32,6 +33,7 @@ import {
 } from "../../sessions/model/models";
 import {
   isKnownHarness,
+  sessionWorkCwd,
   everyHarness,
   habitDelegation,
   harnessTitle,
@@ -378,10 +380,7 @@ const FIELDS = new Map<string, readonly string[]>([
   ["learn.status", []],
   ["learn.pack.read", ["pack", "cards"]],
   ["learn.roadmap.save", ["pack", "mode"]],
-  ["runpod.guide", []],
-  ["runpod.status", []],
-  ["runpod.gpus", ["count"]],
-  ["runpod.propose", ["setup", "gpuIndex"]],
+  ...RUNPOD_FIELDS,
   [
     "monos.configure",
     ["id", "name", "job", "asks", "instructions", "expectedSoulHash", "habit"],
@@ -1645,6 +1644,16 @@ function listRouting(
   return { harnesses, ...(health ? { health } : {}), routing: { settings, notes } };
 }
 
+// A Learn read runs again too: the project may now be a client's.
+const FRESH_READS = new Set([
+  "learn.status", "learn.pack.read", "bugs.list",
+  "runpod.guide", "runpod.status", "runpod.gpus", "runpod.bill", "runpod.image.result",
+]);
+
+/** A repeated request gets today's answer, not the one saved for its request ID. */
+export const isFreshRead = (action: string, habitRun: boolean) =>
+  FRESH_READS.has(action) || (habitRun && action === "projects.look");
+
 export async function handleAgentApp(
   source: Session,
   requestId: string,
@@ -1670,7 +1679,12 @@ export async function handleAgentApp(
     if (host.clientOnlyReason || await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
       throw new Error("Runpod is unavailable in a client project.");
     const { handleRunpodAction, appRunpodDeps } = await import("../../runpod/model/runpodAgent");
-    return handleRunpodAction(action, input, appRunpodDeps);
+    const chat = isMcpSource(source.id) ? undefined : source.id;
+    if (isPictureAction(action)) {
+      const root = source.worktreeRemoved ? undefined : sessionWorkCwd(source);
+      return handleRunpodAction(action, input, appRunpodDeps, chat, root);
+    }
+    return handleRunpodAction(action, input, appRunpodDeps, chat);
   }
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {

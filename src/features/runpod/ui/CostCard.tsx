@@ -1,61 +1,41 @@
 import { useState } from "react";
 import {
-  runpodDropQuote, runpodQuote, runpodSaveSetup, runpodStart, type RunpodQuote,
+  runpodDropQuote, runpodQuote, runpodSaveSetup, runpodStart, type RunpodQuote, type RunpodSnapshot,
 } from "../model/runpodApi";
-import { gpuLabel, minutes, money, useRunpodAction } from "../model/runpodView";
+import { openRunpodDetails, showStartedRun } from "../model/runpodProgressView";
+import { gpuLabel, isOn, minutes, money, setupSaved, useCardGuard, useRunpodAction } from "../model/runpodView";
 import { SetupForm } from "./SetupForm";
 
 type Props = {
   quote: RunpodQuote;
-  saved: boolean;
-  /** A saved setup has this id, with other settings. */
-  changed: boolean;
-  offset: number;
+  snapshot: RunpodSnapshot;
+  active?: boolean;
 };
 
-export function CostCard({ quote, saved, changed, offset }: Props) {
+export function CostCard({ quote, snapshot, active }: Props) {
   const { setup, gpuIndex, readyMinutes, limitUsd } = quote;
   const gpu = setup.gpus[gpuIndex];
   const duration = minutes(setup.maxMinutes);
-  const { pending, error, perform } = useRunpodAction();
-  const [starting, setStarting] = useState(false);
-  const [savedHere, setSavedHere] = useState(false);
   const [changing, setChanging] = useState(false);
-  const busy = starting || pending;
-  const expired = Date.now() / 1000 - offset >= quote.expiresAt;
-  const check = (index: number) => perform(() => runpodQuote(setup, index));
-
-  function start() {
-    if (busy || Date.now() / 1000 - offset >= quote.expiresAt) {
-      return;
-    }
-    void perform(async () => {
-      setStarting(true);
-      try {
-        await runpodStart(quote.id);
-      } catch (cause) {
-        setStarting(false);
-        throw cause;
-      }
-    });
-  }
 
   if (changing) {
     return (
       <section className="space-y-4" aria-label="Change the setup">
         <h2 className="runpod-title">Change the setup</h2>
-        <SetupForm setup={setup} gpuIndex={gpuIndex} canSave={false} close={() => setChanging(false)} />
+        <SetupForm setup={setup} gpuIndex={gpuIndex} chat={quote.chat} canSave={false} close={() => setChanging(false)} />
       </section>
     );
   }
   return (
-    <section className="runpod-card" data-runpod-card="" aria-label="Cost">
+    <section className="runpod-card" data-runpod-card={quote.id} data-runpod-chat={quote.chat ?? undefined} aria-label="Cost">
       <header>
         <h2 className="runpod-title">
           About {money(quote.estimateUsd)}{" "}
           <span className="runpod-subtitle">for up to {duration}</span>
         </h2>
-        <p className="runpod-muted mt-1">{setup.model}</p>
+        <p className="runpod-muted mt-1">
+          {setup.kind === "image" ? `${setup.model.split("/").pop()} (pictures)` : setup.model}
+        </p>
       </header>
       <dl className="runpod-prices">
         <dt>GPU</dt>
@@ -88,38 +68,83 @@ export function CostCard({ quote, saved, changed, offset }: Props) {
       <div className="space-y-2">
         {quote.warnings.map((warning) => <p className="runpod-warning" key={warning}>{warning}</p>)}
         <p className="runpod-muted">If this Mac goes offline, Runpod still turns it off on time.</p>
-        {error && <p className="runpod-error">{error}</p>}
-        {expired && <p className="runpod-warning">This price is old</p>}
       </div>
+      <QuoteControls quote={quote} snapshot={snapshot} active={active} change={() => setChanging(true)} />
+    </section>
+  );
+}
+
+/** The page, details dialog and chat always start the very same priced card. */
+export function QuoteControls({ quote, snapshot, active, change }: Props & { change?: () => void }) {
+  const { setup, gpuIndex, limitUsd } = quote;
+  const { pending, error, perform } = useRunpodAction();
+  const [starting, setStarting] = useState(false);
+  const [savedHere, setSavedHere] = useState(false);
+  const guard = useCardGuard(quote.expiresAt, snapshot, active);
+  const busy = !guard.armed || starting || pending;
+  const expired = guard.expired();
+  const blocked = isOn(snapshot.run) && snapshot.run.phase !== "noStock";
+  const saved = change && setupSaved(setup, snapshot.setups);
+  const changed = snapshot.setups.some(({ id }) => id === setup.id);
+  const check = (index: number) => perform(() => runpodQuote(setup, index, quote.chat));
+
+  function start() {
+    if (busy || blocked || guard.expired()) {
+      return;
+    }
+    void perform(async () => {
+      setStarting(true);
+      try {
+        // Rust checks the live price and refuses a rise. Never re-quote and
+        // start on the same click, even when the old card just expired.
+        await runpodStart(quote.id);
+        showStartedRun(quote.id);
+      } catch (cause) {
+        setStarting(false);
+        throw cause;
+      }
+    });
+  }
+
+  return (
+    <>
+      {error && <p className="runpod-error">{error}</p>}
+      {expired && <p className="runpod-warning">This price is old</p>}
+      {blocked && <p className="runpod-muted">Turn off the current GPU before starting another.</p>}
       <div className="runpod-actions">
         {(expired || error) && (
-          <button className={expired ? "runpod-primary" : undefined}
+          <button type="button" className={expired ? "runpod-primary" : undefined}
             data-runpod-quote="" disabled={busy} onClick={() => check(gpuIndex)}>
             Check the price again
           </button>
         )}
         <button type="button" className={expired ? undefined : "runpod-primary"} data-runpod-start=""
-          disabled={busy || expired} onClick={start}>
+          disabled={busy || expired || blocked} onClick={start}>
           {starting ? "Starting…" : `Start for up to ${money(limitUsd)}`}
         </button>
-        <button data-runpod-change="" disabled={busy} onClick={() => setChanging(true)}>Change</button>
-        <button disabled={busy} onClick={() => perform(runpodDropQuote)}>Not now</button>
-        {!saved && !savedHere && (
-          <button disabled={busy} onClick={() => perform(async () => {
+        {change && <button type="button" data-runpod-change="" disabled={busy} onClick={change}>Change</button>}
+        <button type="button" data-runpod-dismiss="" disabled={busy}
+          onClick={() => perform(() => runpodDropQuote(quote.id))}>Not now</button>
+        {!change && quote.chat && (
+          <button type="button" data-runpod-details="" className="runpod-link" disabled={busy}
+            aria-haspopup="dialog" onClick={() => openRunpodDetails(quote.chat!)}>See all details</button>
+        )}
+        {change && !saved && !savedHere && (
+          <button type="button" disabled={busy} onClick={() => perform(async () => {
             await runpodSaveSetup(setup);
             setSavedHere(true);
           })}>{changed ? "Save changes" : "Save setup"}</button>
         )}
       </div>
-      {setup.gpus.length > 1 && (
+      {change && setup.gpus.length > 1 && (
         <div className="runpod-actions">
           {setup.gpus.map((choice, index) => index !== gpuIndex && (
-            <button key={index} className="runpod-link" disabled={busy} onClick={() => check(index)}>
+            <button type="button" key={index} className="runpod-link" disabled={busy} onClick={() => check(index)}>
               Try {gpuLabel(choice)} instead
             </button>
           ))}
         </div>
       )}
-    </section>
+    </>
   );
 }

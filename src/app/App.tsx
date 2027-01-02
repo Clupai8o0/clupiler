@@ -50,6 +50,7 @@ import {
 } from "../features/sessions/model/sessionStateStore";
 import {
   handleAgentApp,
+  isFreshRead,
   canAccessAgentAppProject,
   habitTargetDenial,
   requireDelegationMode,
@@ -192,8 +193,10 @@ import {
   LEARN_CHAT_EVENT,
 } from "../features/learning/model/tutor";
 import type { LearnChatRequest } from "../features/learning/model/types";
+import { RunpodProgressSlot } from "../features/runpod/ui/RunpodProgressSlot";
 import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
-import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt, type RunpodChatRequest } from "../features/runpod/model/setupChat";
+import { RUNPOD_CHAT_TITLE, setupPrompt, useRunpodSetupChat } from "../features/runpod/model/setupChat";
+import { connectRunpodChats } from "../features/runpod/model/runpodNotices";
 import { usePrivateProject } from "../features/projects/hooks/usePrivateProject";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { MachineHealthNotices } from "../features/machineHealth/ui/MachineHealthNotices";
@@ -491,7 +494,7 @@ import {
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
-  pickTextHarness,
+  pickTextHarness, chatTextModel, projectTextModel,
   type HarnessEvent,
 } from "../integrations/harness";
 import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
@@ -628,7 +631,7 @@ import {
   defaultSessionChoice,
   resolveModel,
   saveLastModelSettings,
-  saveLastUsedModel,
+  saveLastUsedModel, chosenModelId,
   saveRecentModelChoice,
 } from "../features/sessions/model/models";
 
@@ -8418,7 +8421,7 @@ function Workspace({
   );
 
   const onModelChange = useCallback(
-    (sessionId: string, harness: HarnessId, model: string) => {
+    (sessionId: string, harness: HarnessId, model: string, picked = true) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       if (isPreparingHandoff(current)) return;
@@ -8430,7 +8433,7 @@ function Workspace({
       }
       const resolved = resolveModel(harness, model);
       saveRecentModelChoice(resolved.harness, resolved.id);
-      saveLastUsedModel(resolved.harness, resolved.id);
+      saveLastUsedModel(resolved.harness, resolved.id, picked && resolved.id === model);
       if (current.modelSettings) {
         saveLastModelSettings(current.modelSettings, "fill");
       }
@@ -9350,6 +9353,7 @@ options?.monoBubble;
           sessionId,
           cwd: workCwd,
           message: titleMessage,
+          model: current.model,
           providerAccountId,
         })
           .then(async (generated) => {
@@ -9550,12 +9554,11 @@ options?.monoBubble;
           );
           notifyReviewChanged(sessionId);
 
-          const branchMessage =
-            harnessText || attachments.map((file) => file.name).join(", ");
           void generateHarnessBranchName(
             pickTextHarness(current.harness, current.cwd),
             workCwd,
-            branchMessage,
+            harnessText || attachments.map((file) => file.name).join(", "),
+            current.harness === "opencode" ? current.model : projectTextModel(current.harness, current.cwd),
           )
             .then(async (fragment) => {
               const branch = fragment ? namedWorktreeBranch(fragment) : null;
@@ -11119,13 +11122,8 @@ options?.monoBubble;
   });
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
-  const lastRunpodChatAtRef = useRef<number | null>(null);
-  useEffect(() => {
-    const openRunpodChat = (event: Event) => {
-      const now = Date.now();
-      if (lastRunpodChatAtRef.current !== null && now - lastRunpodChatAtRef.current < 2_000) return;
-      lastRunpodChatAtRef.current = now;
-      const request = (event as CustomEvent<RunpodChatRequest>).detail ?? {};
+  useRunpodSetupChat(
+    useCallback((request) => {
       const rail = projectRailItems(recents, localFolderFor(projectCwd));
       void (async () => {
         const { cwd, harness, model, ...account } = await chooseRunpodSetupAgent({
@@ -11161,10 +11159,8 @@ options?.monoBubble;
         report(error, "runpod.setup-chat");
         void message(String(error), { title: "Could not start Runpod setup", kind: "error" });
       });
-    };
-    window.addEventListener(RUNPOD_CHAT_EVENT, openRunpodChat);
-    return () => window.removeEventListener(RUNPOD_CHAT_EVENT, openRunpodChat);
-  }, [projectCwd, recents]);
+    }, [projectCwd, recents]),
+  );
   // Slot 13: Start picked on project home or a chat's Ready card opens each
   // item as a background tab, exactly as sessions.start would have.
   useEffect(() => {
@@ -13137,14 +13133,7 @@ options?.monoBubble;
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
         // Recheck access even if a habit retries after a policy change.
-        // A Learn read also runs again: the project may now be a client's.
-        const freshRead = isChatAction(payload.action) ||
-          (payload.action === "projects.look" && isHabitRun(source.id)) ||
-          payload.action === "learn.status" ||
-          payload.action === "learn.pack.read" ||
-          payload.action === "runpod.status" ||
-          payload.action === "runpod.gpus" ||
-          payload.action === "bugs.list";
+        const freshRead = isChatAction(payload.action) || isFreshRead(payload.action, isHabitRun(source.id));
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
@@ -15953,6 +15942,7 @@ options?.monoBubble;
           totals: monoChangeTotals,
           request: monoChangesRequest,
           textHarness: monoViewSession.harness,
+          textModel: chatTextModel(monoViewSession),
           projects: monoViewMono.projects,
         }}
         tab={monoOverviewTab}
@@ -16297,6 +16287,12 @@ options?.monoBubble;
   );
   const liveChats = useMemo(() => chatsInUse(sessions, tabs), [sessions, tabs]);
   const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
+  useEffect(() => connectRunpodChats({
+    open: (id) => (tidyOpenIds.has(id) || id === monoViewId || id === shownMonoSessionId) &&
+      sessionsRef.current.some((s) => s.id === id && !isRemoteProjectPath(s.cwd) && !s.worktreeRemoved && !s.pendingSwitch),
+    submit: (...args) => submitSessionRef.current(...args),
+  }), [tidyOpenIds, monoViewId, shownMonoSessionId, sessions.length,
+    sessions.filter((s) => s.pendingSwitch || s.worktreeRemoved).length]);
   const needsControls = useMemo(
     () => (
       <>
@@ -16424,12 +16420,11 @@ options?.monoBubble;
       onOpenDiff={onOpenWorkingTreeDiff}
       onOpenAllChanges={onOpenAllChanges}
       onOpenCommit={onOpenCommit}
-      selectedDiffPath={
-        activeTab ? selectedChangePath(activeTab, gitCwd) : undefined
-      }
+      selectedDiffPath={activeTab ? selectedChangePath(activeTab, gitCwd) : undefined}
       selectedDiffKind={activeTab ? selectedChangeKind(activeTab) : undefined}
       selectedCommitSha={activeTab ? selectedCommitSha(activeTab) : undefined}
       textHarness={pickTextHarness(active?.harness)}
+      textModel={chatTextModel(active, active?.cwd)}
       recents={recents}
       busyProjectPaths={busyProjectPaths}
       onSelectProject={onSelectProject}
@@ -17228,6 +17223,11 @@ options?.monoBubble;
               }}
             />
           )}
+          <RunpodProgressSlot
+            footerHidden={usageFooter === null}
+            runpodViewOpen={runpodViewOpen}
+            onOpenRunpod={onOpenRunpod}
+          />
           <HarnessUpdateNotice onHeightChange={setHarnessUpdateHeight} />
           <AccountHealthNotice
             bottomOffset={42 + (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)}
@@ -17306,7 +17306,7 @@ options?.monoBubble;
                 accountId={active?.providerAccountId}
                 onPickProject={pickProject}
                 onRuntimeModeChange={mode => active && onRuntimeModeChange(active.id, mode)}
-                onChoose={(id, model) => active && onModelChange(active.id, id, model)}
+                onChoose={(id, model) => active && onModelChange(active.id, id, model, model === chosenModelId(id, active.cwd))}
                 onFocusComposer={() => {
                   setProjectTerminalFocused(false);
                   setComposerFocused(true);

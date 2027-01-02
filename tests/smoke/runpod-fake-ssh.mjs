@@ -167,7 +167,8 @@ if (!forward && realSsh) {
     console.error(`runpod-fake-ssh: cannot listen on 127.0.0.1:${forward.local}: ${reason}`);
     process.exit(255);
   });
-  server.listen(forward.local, "127.0.0.1");
+  // The pod runs "cat", and only once the forward is open: what we send comes back then.
+  server.listen(forward.local, "127.0.0.1", () => process.stdin.pipe(process.stdout, { end: false }));
 
   let shuttingDown = false;
   const shutdown = () => {
@@ -189,7 +190,6 @@ if (!forward && realSsh) {
     }
     process.exit(0);
   };
-  process.stdin.resume();
   process.stdin.on("end", shutdown);
   process.stdin.on("close", shutdown);
   process.on("SIGTERM", shutdown);

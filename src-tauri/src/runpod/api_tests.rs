@@ -208,6 +208,23 @@ fn route(
     body: &str,
     retry_after: &mut Option<u64>,
 ) -> (&'static str, String, Vec<(&'static str, String)>) {
+    if path.starts_with("/api/models/owner/") {
+        let mut model = json!({
+            "sha": "abcd", "siblings": [{"rfilename":"a.safetensors","size":7}]
+        });
+        if path.contains("/pipeline?") {
+            model["pipeline_tag"] = json!("image-text-to-text");
+        } else if path.contains("/tagged?") {
+            model["tags"] = json!(["other", "any-to-any"]);
+        }
+        return ("200 OK", model.to_string(), vec![]);
+    }
+    if path == "/owner/vision/resolve/abcd/config.json" {
+        return ("200 OK", r#"{"vision_config":{}}"#.into(), vec![]);
+    }
+    if path == "/owner/text/resolve/abcd/config.json" {
+        return ("200 OK", r#"{"vision_config":null}"#.into(), vec![]);
+    }
     if method == "GET" && path == "/v2/billing/balance" {
         return (
             "200 OK",
@@ -411,6 +428,25 @@ fn route(
         r#"{"title":"Not Found","status":404,"detail":"unhandled fake route"}"#.into(),
         vec![],
     )
+}
+
+#[test]
+fn balance_reads_are_shared_for_twenty_seconds_but_start_always_checks() {
+    use crate::runpod::{read_balance, Seen};
+
+    let fake = Fake::start();
+    let client = Runpod::new(&fake.base(), &fake.base(), "k");
+    let seen = Mutex::new(Seen::default());
+    let read = |at, fresh| read_balance(&seen, &client, at, fresh).unwrap();
+    assert_eq!(read(100, false), 12.5);
+    assert_eq!(read(119, false), 12.5);
+    assert_eq!(fake.entries().len(), 1);
+    assert_eq!(read(120, false), 12.5);
+    assert_eq!(fake.entries().len(), 2);
+    assert_eq!(read(121, true), 12.5);
+    assert_eq!(read(140, false), 12.5);
+    assert_eq!(fake.entries().len(), 3);
+    assert_eq!(seen.lock().unwrap().balance, Some((12.5, 121)));
 }
 
 #[test]
@@ -630,6 +666,24 @@ fn hub_fake() -> (
 }
 
 #[test]
+fn hub_images_use_tags_before_trying_the_pinned_config() {
+    let fake = Fake::start();
+    let client = Runpod::new(NO_RUNPOD_API, &fake.base().replace("/v2", ""), "k");
+    for (repo, expected, requests) in [
+        ("pipeline", true, 1),
+        ("tagged", true, 1),
+        ("vision", true, 2),
+        ("text", false, 2),
+        ("missing-config", false, 2),
+    ] {
+        let before = fake.entries().len();
+        let facts = client.model_facts(&format!("owner/{repo}"), "").unwrap();
+        assert_eq!(facts.images, expected, "{repo}");
+        assert_eq!(fake.entries().len() - before, requests, "{repo}");
+    }
+}
+
+#[test]
 fn hub_model_facts_cases() {
     let (hub, stop, handle) = hub_fake();
     let client = Runpod::new(NO_RUNPOD_API, &hub, "k");
@@ -674,10 +728,12 @@ fn a_temporary_card_checks_the_disk_without_asking_for_cpus_or_storage() {
         revision: setup.revision.clone(),
         bytes: 40_000_000_000,
         files: 3,
+        images: true,
         license: None,
     };
     let catalog = catalog(&client, &setup.gpus[0], setup.temporary).unwrap();
     let card = cost_card(&Store::default(), setup, 0, facts, &catalog).unwrap();
+    assert!(card.images);
     let now = live_prices(&client, &card).unwrap();
     assert_eq!(now.gpu_hour, Some(1.0));
     assert_eq!(now.disk_hour, 82.0 * 0.2 / 730.0);

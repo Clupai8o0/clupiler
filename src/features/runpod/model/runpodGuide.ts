@@ -1,20 +1,22 @@
 /** What `monocode app runpod.guide` returns. Agents read it before they ask the user anything. */
 export const RUNPOD_GUIDE = `# Renting a GPU on Runpod in Clupiler
 
-You help the user choose. The app rents, watches the cost and turns it off. You never see the Runpod key and you can't start, stop, extend or delete anything.
+Use the budget the user set. Only they can change it or delete storage.
 
 ## Steps
-1. \`runpod.status\`: see whether something is already on. Only one model runs at a time. If one is on, tell the user and stop.
-2. \`runpod.gpus\`: live prices and stock. \`{"count":2}\` shows prices and stock for two GPUs in one pod. Price is per GPU per hour.
-3. If the user already said what they need, don't ask again. Ask only about missing details like the job, model, speed, hours, spending limit, storage and when to turn it off.
-4. \`runpod.propose\` with one setup. The reply is the cost card: GPU, price per hour, storage per month, time until ready, estimated total and limit.
-5. Tell the user in two or three short lines: what it costs, how long until it is ready, and any warning on the card. Then say: "Open Runpod and click Start if the price is right." Then stop. Don't poll.
+1. Check runpod.status for a running model, balance, budget left, saved setups and this chat's waiting request. Don't replace a pending request unless asked.
+2. Ask only for missing details. Use runpod.gpus for live prices per GPU per hour and stock. For two GPUs use {"count":2}.
+3. Use runpod.propose with {"setupId":"saved-id"} or a new setup. Optional gpuIndex starts at 0. Report the cost, storage, ready time and warnings.
+4. If fitsBudget is true, call runpod.start yourself with {"card":"card-id"}. You can also start directly with setupId or setup. A new monthly cost always needs a click.
+5. Otherwise the Start button is in this chat. Cards last 30 minutes. The user can change the GPU, hours, limit and storage in See all details.
+6. Once started or waiting, stop. Don't poll. Clupiler writes here when the GPU is ready or fails.
 
-The user can change the GPU, hours, limit and storage themselves on the cost card. If they ask you to change it, propose again. The new card replaces the old one.
+## Pictures
+To make pictures, look for runKind "image" and phase "ready" in runpod.status. If no GPU is on, use runpod.start with the saved picture setup's id as setupId.
+Try \`monocode app runpod.image --json '{"prompt":"A goldfinch on a pear branch","name":"bird"}'\`. It saves a 1024 by 1024 PNG in the pictures folder inside this chat's folder. You can set run, width, height, count, seed and folder.
+For a queued or running job, call runpod.image.result with its job id in this chat until it finishes. Turn off the GPU you started with runpod.stop when you're done.
 
-If propose refuses, the message says why. Fix that one thing and try again.
-
-## The setup
+## Text model setup
 | Field | Meaning |
 |---|---|
 | name | Short name for the saved setup |
@@ -33,7 +35,7 @@ Suggest a temporary run for a one-off job or a try-out. It can run in any data c
 
 For use on several days, suggest keeping the model. A cheap CPU machine downloads it once before the GPU starts. Later starts skip the download.
 
-## Choosing the GPU
+## Choosing a GPU for text
 - Use NVIDIA only. AMD GPUs can't run this image.
 - The model's files must fit in the memory of all its GPUs together, with about 20% left for the conversation. Less room is a risk: say so.
 - For several GPUs, put \`--tensor-parallel-size\` in each choice's args. Use the GPU count unless you split the work further. Tensor, pipeline and data parallel sizes must multiply to the count.
@@ -41,13 +43,10 @@ For use on several days, suggest keeping the model. A cheap CPU machine download
 - Look up the model's own page for its recommended vLLM flags. Don't guess a flag.
 - Cheaper per hour is not always cheaper: a slow GPU runs longer.
 
-## What happens after Start
-The app rents the GPU, loads the model and adds it to the model menu under OpenCode. Chats with it work on this Mac's files with the usual permission prompts. Only the conversation goes to Runpod.
+## After Start
+Use the run id from runpod.status. For more time use runpod.extend with {"run":"id","addMinutes":60}. Add limitUsd for a higher total limit. Outside the budget, wait for the button in chat.
 
-It turns itself off when it is not used, when the time is up or at the spending limit, whichever comes first. Runpod enforces the turn-off time itself, so it also works when this Mac is asleep or offline.
-
-## The setup that is already saved
-"DeepSeek V4 Flash (abliterated)" is ready on the Runpod page. If the user wants that one, tell them to open it there: they don't need you to build it again.
+When the work is done, turn it off with runpod.stop and {"run":"id"}. Stop only your own run unless asked. Use runpod.bill with that id and report what it cost. Label an estimate as such.
 
 ## Rules
 - Never ask for the Runpod key. The user types it on the Runpod page.

@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::runpod::types::{
-    CpuOffer, GpuChoice, Phase, Place, PodKind, PodRecord, Quote, Run, Setup, Stock, StopReason,
+    Budget, BudgetView, CpuOffer, GpuChoice, Kind, Phase, Place, PodKind, PodRecord, Quote, Run,
+    Setup, Stock, StopReason,
 };
 
 /// Runpod can be up to 90 seconds late stopping a pod, so limits fire three minutes early.
@@ -21,14 +22,23 @@ const MAX_ARGS: usize = 40;
 const MAX_ARG_CHARS: usize = 400;
 const REFUSED_CONFIG_KEY_PARTS: [&str; 5] = ["model", "path", "url", "code", "dir"];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
+    /// Newest ComfyUI prompt in history, including work done in the browser.
+    pub newest: Option<String>,
     pub running: f64,
     pub waiting: f64,
     pub generated: f64,
     pub prompted: f64,
     pub cache: Option<f64>,
     pub known: bool,
+}
+
+pub fn check_chat(chat: Option<&str>) -> Result<(), String> {
+    if chat.is_some_and(|id| !(1..=200).contains(&id.chars().count())) {
+        return Err("The chat id must be 1 to 200 characters.".into());
+    }
+    Ok(())
 }
 
 pub fn check_setup(setup: &Setup) -> Result<(), String> {
@@ -39,9 +49,23 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
     if has_control(&setup.name) {
         return Err("The setup name can't contain tabs or line breaks.".into());
     }
-    check_model(&setup.model, &setup.revision)?;
-    if !(2048..=1_048_576).contains(&setup.context_tokens) {
-        return Err("The context length must be between 2,048 and 1,048,576 tokens.".into());
+    match setup.kind {
+        Kind::Text => {
+            check_model(&setup.model, &setup.revision)?;
+            if !(2048..=1_048_576).contains(&setup.context_tokens) {
+                return Err(
+                    "The context length must be between 2,048 and 1,048,576 tokens.".into(),
+                );
+            }
+        }
+        Kind::Image => {
+            super::pictures::model(setup)?;
+            if setup.context_tokens != 0 || !setup.args.is_empty() {
+                return Err(
+                    "Picture setups need zero context tokens and no extra settings.".into(),
+                );
+            }
+        }
     }
     if setup.gpus.is_empty() || setup.gpus.len() > 4 {
         return Err("Choose between 1 and 4 GPU choices.".into());
@@ -57,9 +81,15 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
         if has_control(&gpu.id) {
             return Err("GPU ids can't contain tabs or line breaks.".into());
         }
-        check_args(&gpu.args).map_err(|reason| format!("For GPU {}: {reason}", gpu.id))?;
+        if setup.kind == Kind::Text {
+            check_args(&gpu.args).map_err(|reason| format!("For GPU {}: {reason}", gpu.id))?;
+        } else if gpu.count != 1 || !gpu.args.is_empty() {
+            return Err("Each picture choice needs one GPU and no extra settings.".into());
+        }
     }
-    check_args(&setup.args)?;
+    if setup.kind == Kind::Text {
+        check_args(&setup.args)?;
+    }
     if !(10..=4000).contains(&setup.volume_gb) {
         return Err("The network volume must be between 10 and 4,000 GB.".into());
     }
@@ -71,6 +101,9 @@ pub fn check_setup(setup: &Setup) -> Result<(), String> {
     }
     if setup.quiet_minutes > setup.max_minutes {
         return Err("The quiet time can't be longer than the longest time on.".into());
+    }
+    if (setup.limit_usd * 100.0).round() / 100.0 != setup.limit_usd {
+        return Err(WHOLE_CENTS.into());
     }
     if !setup.limit_usd.is_finite() || !(0.50..=500.0).contains(&setup.limit_usd) {
         return Err("The spending limit must be between $0.50 and $500.".into());
@@ -191,6 +224,7 @@ fn is_no_value_flag(flag: &str) -> bool {
             | "--disable-custom-all-reduce"
             | "--enforce-eager"
             | "--async-scheduling"
+            | "--language-model-only"
     )
 }
 
@@ -217,6 +251,7 @@ fn is_one_value_flag(flag: &str) -> bool {
             | "--compilation-config"
             | "--reasoning-config"
             | "--max-cudagraph-capture-size"
+            | "--limit-mm-per-prompt"
     )
 }
 
@@ -297,6 +332,9 @@ pub fn check_choice(setup: &Setup, index: usize) -> Result<&GpuChoice, String> {
         .gpus
         .get(index)
         .ok_or("That GPU is not in the setup")?;
+    if setup.kind == Kind::Image {
+        return Ok(choice);
+    }
     gpu_matches_args(choice.count, &setup.args, &choice.args)?;
     // vLLM quietly takes the last of two, so a repeat would hide what the card promised.
     check_args(&[&setup.args[..], &choice.args[..]].concat())?;
@@ -364,6 +402,120 @@ pub fn gpu_matches_args(count: u32, args: &[String], gpu_args: &[String]) -> Res
     }
 }
 
+// Keep the decimal values from the store until the total is rounded. Rounding
+// each pod first, even to billionths, charges an extra cent for three thirds.
+const UNITS_PER_USD: u128 = 10u128.pow(18);
+const UNITS_PER_CENT: u128 = UNITS_PER_USD / 100;
+// A button that says $4.00 must not stand for $4.004.
+const WHOLE_CENTS: &str = "The spending limit must be in whole cents.";
+const BAD_AMOUNT: &str = "The Runpod spending amounts are invalid. Check the budget and run.";
+
+fn units(usd: f64) -> Result<u128, String> {
+    if !usd.is_finite() || usd < 0.0 {
+        return Err(BAD_AMOUNT.into());
+    }
+    if usd == 0.0 {
+        return Ok(0);
+    }
+    // The shortest decimal that round-trips, without the noise of multiplying
+    // a binary float by a power of ten. Any smaller remainder counts against us.
+    let text = usd.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let (digits, tail) = fraction.split_at(fraction.len().min(18));
+    let value = format!("{whole}{digits:0<18}")
+        .parse::<u128>()
+        .map_err(|_| BAD_AMOUNT)?;
+    value
+        .checked_add(u128::from(!tail.is_empty()))
+        .ok_or_else(|| BAD_AMOUNT.into())
+}
+
+fn dollars(value: u128) -> Result<f64, String> {
+    let whole = value / UNITS_PER_USD;
+    let fraction = value % UNITS_PER_USD;
+    let usd = format!("{whole}.{fraction:018}")
+        .parse::<f64>()
+        .map_err(|_| BAD_AMOUNT)?;
+    // Settling a run must never release money just because the store uses f64.
+    Ok(if units(usd)? < value {
+        usd.next_up()
+    } else {
+        usd
+    })
+}
+
+pub fn check_budget(amount: f64) -> Result<(), String> {
+    if !(1.0..=500.0).contains(&amount) || (amount * 100.0).round() / 100.0 != amount {
+        return Err("Set a budget from $1 to $500 in whole cents.".into());
+    }
+    Ok(())
+}
+
+pub fn check_run_amounts(run: &Run) -> Result<(), String> {
+    if !(0.0..=500.0).contains(&run.limit_usd)
+        || !(0.0..=run.limit_usd).contains(&run.agent_usd)
+        || !run.spent_usd.is_finite()
+        || run.spent_usd < 0.0
+    {
+        return Err(BAD_AMOUNT.into());
+    }
+    Ok(())
+}
+
+/// The extra dollars needed now, and the whole reservation after the raise.
+pub fn agent_raise(run: &Run, limit: f64) -> Result<(f64, f64), String> {
+    let raise = units(limit)?
+        .checked_sub(units(run.limit_usd)?)
+        .ok_or(BAD_AMOUNT)?;
+    let granted = units(run.agent_usd)?.checked_add(raise).ok_or(BAD_AMOUNT)?;
+    Ok((dollars(raise)?, dollars(granted)?))
+}
+
+fn budget_total<'a>(
+    budget: &Budget,
+    runs: impl IntoIterator<Item = &'a Run>,
+) -> Result<u128, String> {
+    check_budget(budget.amount_usd)?;
+    let mut total = units(budget.settled_usd)?;
+    for run in runs {
+        if run.budget_id.as_ref() != Some(&budget.id) {
+            continue;
+        }
+        check_run_amounts(run)?;
+        let granted = units(run.agent_usd)?;
+        // Until Runpod confirms the stop the whole reservation counts. Afterwards
+        // spend the clicked part first, including any overshoot in the agent's share.
+        let cost = if run.phase.over() {
+            let clicked = units(run.limit_usd)?
+                .checked_sub(granted)
+                .ok_or(BAD_AMOUNT)?;
+            units(run.spent_usd)?.saturating_sub(clicked)
+        } else {
+            granted
+        };
+        total = total.checked_add(cost).ok_or(BAD_AMOUNT)?;
+    }
+    Ok(total)
+}
+
+pub fn settle(budget: &Budget, run: &Run) -> Result<f64, String> {
+    dollars(budget_total(budget, [run])?)
+}
+
+pub fn budget_view<'a>(
+    budget: &Budget,
+    runs: impl IntoIterator<Item = &'a Run>,
+) -> Result<BudgetView, String> {
+    let used = budget_total(budget, runs)?.div_ceil(UNITS_PER_CENT);
+    let amount = (budget.amount_usd * 100.0).round() as u128;
+    Ok(BudgetView {
+        amount_usd: budget.amount_usd,
+        used_usd: used as f64 / 100.0,
+        left_usd: amount.saturating_sub(used) as f64 / 100.0,
+        set_at: budget.set_at,
+    })
+}
+
 pub fn spent(pods: &[PodRecord], now: i64) -> f64 {
     let mut total = 0.0;
     for pod in pods {
@@ -417,7 +569,7 @@ pub struct Prices {
 
 /// More than the card said. Half a cent is rounding.
 pub fn dearer(said: f64, now: f64) -> bool {
-    !now.is_finite() || now > said + 0.005
+    !said.is_finite() || said < 0.0 || !now.is_finite() || now < 0.0 || now > said + 0.005
 }
 
 /// Start only goes on at the prices the user saw.
@@ -451,7 +603,15 @@ pub fn still_the_price(quote: &Quote, now: &Prices) -> Result<(), String> {
         ),
     ]
     .into_iter()
-    .find(|(_, said, now, _, counts)| *counts && dearer(*said, *now));
+    // Allow one last bit of multiplication noise ($0.07 * 100), not a price increase.
+    .find(|(_, said, now, _, counts)| {
+        *counts
+            && (!said.is_finite()
+                || *said < 0.0
+                || !now.is_finite()
+                || *now < 0.0
+                || *now > said.next_up())
+    });
     match went_up {
         Some((what, _, now, per, _)) => Err(format!(
             "{what} went up to ${now:.2} {per}. Refresh the card to see the new total."
@@ -735,6 +895,20 @@ pub fn limit_minutes(
     minutes as u32
 }
 
+/// Fraction of the weights loaded, and whether warmup has begun.
+pub fn parse_load(log: &str) -> Option<(f64, bool)> {
+    if log.contains("Loading weights took") {
+        return Some((1.0, true));
+    }
+    let bar = "Loading safetensors checkpoint shards:";
+    log.rsplit(['\r', '\n']).find_map(|line| {
+        let (_, rest) = line.rsplit_once(bar)?;
+        let (number, _) = rest.trim_start().split_once("% Completed")?;
+        let percent = number.parse::<u8>().ok()?;
+        (percent <= 100).then_some((f64::from(percent) / 100.0, false))
+    })
+}
+
 pub fn parse_metrics(text: &str) -> Metrics {
     let mut sums = [[0.0f64; 2]; 4];
     let mut seen = [[false; 2]; 4];
@@ -832,6 +1006,7 @@ pub fn parse_metrics(text: &str) -> Metrics {
     let (generated, generated_known) = pick(2);
     let (prompted, _) = pick(3);
     Metrics {
+        newest: None,
         running,
         waiting,
         generated,
@@ -853,6 +1028,9 @@ pub fn is_use(before: Option<&Metrics>, after: &Metrics) -> bool {
     };
     if !before.known {
         return false;
+    }
+    if after.newest.is_some() && after.newest != before.newest {
+        return true;
     }
     if after.generated < before.generated || after.prompted < before.prompted {
         return false;
@@ -905,8 +1083,19 @@ pub fn apply_extend(
     if run.phase.over() {
         return Err("This run is already over.".into());
     }
+    if run.phase == Phase::Stopping || run.stop_wanted.is_some() {
+        return Err("It is turning off".into());
+    }
+    // The time is counted anew once there is a GPU, so more of it would be lost.
+    if matches!(run.phase, Phase::NoStock | Phase::Queued) {
+        return Err("It has no GPU yet. Add time once it has one.".into());
+    }
+    check_run_amounts(run)?;
     if !limit_usd.is_finite() {
         return Err("The spending limit must be a number.".into());
+    }
+    if limit_usd != run.limit_usd && (limit_usd * 100.0).round() / 100.0 != limit_usd {
+        return Err(WHOLE_CENTS.into());
     }
     if limit_usd < run.limit_usd {
         return Err("The spending limit can only go up.".into());

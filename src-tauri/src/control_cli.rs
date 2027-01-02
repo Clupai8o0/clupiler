@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 55] = [
+const APP_ACTIONS: [&str; 61] = [
     "models.list",
     "learn.status",
     "learn.pack.read",
@@ -91,6 +91,12 @@ const APP_ACTIONS: [&str; 55] = [
     "runpod.status",
     "runpod.gpus",
     "runpod.propose",
+    "runpod.start",
+    "runpod.extend",
+    "runpod.stop",
+    "runpod.bill",
+    "runpod.image",
+    "runpod.image.result",
     "monos.list",
     "monos.configure",
     "monos.all",
@@ -166,10 +172,20 @@ Actions:
                   Schedule steps with pack.days [{"date":"YYYY-MM-DD","steps":["step-id"]}]. Each date replaces that day's list.
                   Leave out notes, tutor prompts, exercise files and commands.
   runpod.guide   {}  How Runpod works and what the user has to click. Runpod is off in client projects.
-  runpod.status  {}  Current phase, note, spent, limit, off time, GPU, model and live numbers. No key, local address or pod ids.
+  runpod.status  {}  Run, balance, budget, setups, stored models, this chat's card or request and live numbers.
+                  Pods started outside the app still cost money. Turn them off only where they were started.
   runpod.gpus    {"count":1}  Live GPU prices and stock.
   runpod.propose {"setup":{"name":"DeepSeek","model":"owner/model","contextTokens":131072,"gpus":[{"id":"NVIDIA H200","count":2}],"volumeGb":250,"maxMinutes":180,"quietMinutes":30,"limitUsd":5},"gpuIndex":0}
-                  Check a setup and put a cost card on the Runpod page. Only the user can click Start.
+                  Check a setup or setupId and show a cost card in this chat and on the Runpod page.
+  runpod.start   {"card":"<id>"}  Start from this chat's card, or pass setup or setupId with gpuIndex.
+                  Needs a click if the budget does not cover it or it adds a monthly cost.
+  runpod.extend  {"run":"<id>","addMinutes":60,"limitUsd":6}  Ask for more time or a higher limit.
+                  Leave out limitUsd to keep the limit. Needs a click if the budget does not cover it.
+  runpod.stop    {"run":"<id>"}  Turn off a GPU Clupiler rented.
+  runpod.bill    {"run":"<id>"}  Show Runpod's real bill beside the estimate.
+  runpod.image   {"run":"<id>","prompt":"A goldfinch","width":1024,"height":1024,"count":1,"folder":"pictures","name":"bird"}
+                  Only prompt is required. Optional seed. Saves PNGs inside this chat's folder.
+  runpod.image.result {"job":"<id>"}  Wait again for a queued or running picture job.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -855,6 +871,12 @@ mod tests {
             "runpod.status",
             "runpod.gpus",
             "runpod.propose",
+            "runpod.start",
+            "runpod.extend",
+            "runpod.stop",
+            "runpod.bill",
+            "runpod.image",
+            "runpod.image.result",
             "monos.all",
             "chats.recent",
             "chats.read",
@@ -872,6 +894,23 @@ mod tests {
         }
         assert!(app_help().contains(r#""kind":"document""#));
         assert!(app_help().contains("Artifacts are separate from Notes"));
+        for (action, input) in [
+            ("runpod.stop", r#"{"run":"abc123"}"#),
+            ("runpod.bill", r#"{"run":"abc123"}"#),
+            ("runpod.image", r#"{"prompt":"bird"}"#),
+            ("runpod.image.result", r#"{"job":"abc123"}"#),
+            ("runpod.start", r#"{"card":"card1"}"#),
+            ("runpod.start", r#"{"setupId":"s","gpuIndex":1}"#),
+            (
+                "runpod.extend",
+                r#"{"run":"abc123","addMinutes":30,"limitUsd":4}"#,
+            ),
+        ] {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", input]), true),
+                Ok(Parsed::Call(_, value, _)) if value == serde_json::from_str::<Value>(input).unwrap()
+            ));
+        }
     }
 
     #[test]

@@ -32,6 +32,12 @@ const ACTION_LABELS: Record<string, string> = {
   "runpod.status": "Check Runpod status",
   "runpod.gpus": "Check GPU prices",
   "runpod.propose": "Propose a GPU setup",
+  "runpod.start": "Start a Runpod GPU",
+  "runpod.extend": "Give a Runpod GPU more time",
+  "runpod.stop": "Turn off a Runpod GPU",
+  "runpod.bill": "Check the Runpod bill",
+  "runpod.image": "Make pictures on Runpod",
+  "runpod.image.result": "Check Runpod pictures",
 };
 
 /** Conservatively parse one shell invocation; compound commands use the shell row. */

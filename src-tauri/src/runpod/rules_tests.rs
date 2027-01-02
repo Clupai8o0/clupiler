@@ -1,7 +1,7 @@
 use super::*;
 use crate::runpod::types::{
-    CpuOffer, GpuChoice, Live, Phase, Place, PlaceStock, PodKind, PodRecord, Quote, Run, Setup,
-    Stock, StopReason,
+    CpuOffer, GpuChoice, Phase, Place, PlaceStock, PodKind, PodRecord, Quote, Run, Setup, Stock,
+    StopReason,
 };
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -18,6 +18,7 @@ fn gpu_choice(id: &str, count: u32) -> GpuChoice {
 
 fn setup() -> Setup {
     Setup {
+        kind: Kind::Text,
         id: String::new(),
         name: "My setup".into(),
         model: "owner/model-1".into(),
@@ -98,6 +99,7 @@ fn run_with_phase(phase: Phase) -> Run {
     let setup = setup();
     let quote = Quote {
         id: "quote-1".into(),
+        chat: None,
         made_at: 0,
         expires_at: 600,
         setup,
@@ -107,6 +109,7 @@ fn run_with_phase(phase: Phase) -> Run {
         stock: Stock::High,
         data_center: "dc1".into(),
         model_bytes: 1_000_000,
+        images: false,
         volume_id: None,
         needs_download: true,
         gpu_hour: 1.0,
@@ -119,31 +122,10 @@ fn run_with_phase(phase: Phase) -> Run {
         limit_minutes: 60,
         warnings: Vec::new(),
     };
-    Run {
-        id: "run-1".into(),
-        quote,
-        phase,
-        since: 0,
-        started_at: 0,
-        ready_at: None,
-        ended_at: None,
-        end_by: 3600,
-        limit_usd: 10.0,
-        last_active: 0,
-        pods: Vec::new(),
-        queued_id: None,
-        queued_name: None,
-        stop_wanted: None,
-        progress: None,
-        stop_reason: None,
-        note: None,
-        log: None,
-        live: Live::default(),
-        spent_usd: 0.0,
-        off_at: None,
-        off_why: None,
-        queue_asked: None,
-    }
+    let mut run = Run::new("run-1".into(), quote, 0);
+    run.end_by = 3600;
+    run.set_phase(phase, 0);
+    run
 }
 
 fn run_with_pods(phase: Phase, pods: Vec<PodRecord>) -> Run {
@@ -154,6 +136,7 @@ fn run_with_pods(phase: Phase, pods: Vec<PodRecord>) -> Run {
 
 fn metrics(running: f64, waiting: f64, generated: f64, prompted: f64) -> Metrics {
     Metrics {
+        newest: None,
         running,
         waiting,
         generated,
@@ -168,16 +151,182 @@ fn old_saved_setups_and_runs_still_use_storage() {
     let run = run_with_phase(Phase::Storage);
     let mut saved = serde_json::json!({"setups": [run.quote.setup], "run": run});
     for setup in ["/setups/0", "/run/quote/setup"] {
-        saved
-            .pointer_mut(setup)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("temporary");
+        let fields = saved.pointer_mut(setup).unwrap().as_object_mut().unwrap();
+        fields.remove("temporary");
+        fields.remove("kind");
     }
     let store: crate::runpod::store::Store = serde_json::from_value(saved).unwrap();
     assert!(!store.setups[0].temporary);
+    assert_eq!(store.setups[0].kind, Kind::Text);
+    assert_eq!(store.run.as_ref().unwrap().quote.setup.kind, Kind::Text);
     assert!(!store.run.unwrap().quote.setup.temporary);
+}
+
+#[test]
+fn old_cards_and_runs_have_no_chat_or_loading_readings() {
+    let mut saved = serde_json::to_value(run_with_phase(Phase::Loading)).unwrap();
+    for field in [
+        "chat", "steps", "loaded", "warming", "agentUsd", "budgetId", "told",
+    ] {
+        saved.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    saved["quote"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chat")
+        .unwrap();
+    let file = serde_json::json!({"quote": saved["quote"], "run": saved, "past": [saved]});
+    let store: crate::runpod::store::Store = serde_json::from_value(file).unwrap();
+    let saved = serde_json::to_value(&store).unwrap();
+    assert!(saved.get("quote").is_none());
+    assert_eq!(saved["quotes"], serde_json::json!([]));
+    assert_eq!(saved["asks"], serde_json::json!([]));
+    assert_eq!(saved["budget"], serde_json::Value::Null);
+    for run in [store.run.unwrap(), store.past[0].clone()] {
+        assert_eq!(run.chat, None);
+        assert_eq!(run.agent_usd, 0.0);
+        assert_eq!(run.budget_id, None);
+        assert!(!run.told);
+        assert_eq!(run.quote.chat, None);
+        assert!(run.steps.is_empty());
+        assert_eq!(run.loaded, None);
+        assert!(!run.warming);
+    }
+}
+
+fn budget() -> Budget {
+    Budget {
+        id: "new".into(),
+        account: "mine".into(),
+        amount_usd: 25.0,
+        settled_usd: 1.05,
+        set_at: 42,
+    }
+}
+
+#[test]
+fn budget_counts_reservations_then_only_the_agents_share_and_any_overspend() {
+    let mut run = run_with_phase(Phase::Stopping);
+    run.budget_id = Some("new".into());
+    run.agent_usd = 3.20;
+    let mut past = run.clone();
+    past.set_phase(Phase::Stopped, 1);
+    past.spent_usd = 6.79;
+    let mut other = past.clone();
+    other.budget_id = Some("old".into());
+    other.spent_usd = 50.0;
+    let view = budget_view(&budget(), [&run, &past, &other]).unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (4.25, 20.75));
+    past.spent_usd = 7.80;
+    assert_eq!(budget_view(&budget(), [&past]).unwrap().used_usd, 2.05);
+    run.set_phase(Phase::Failed, 2);
+    run.spent_usd = 11.001;
+    let view = budget_view(&budget(), [&run, &past]).unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (6.26, 18.74));
+    run.spent_usd = 40.0;
+    let view = budget_view(&budget(), [&run]).unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (34.25, 0.0));
+}
+
+#[test]
+fn budget_rounds_once_after_adding_subcent_costs_and_never_gives_a_fraction_away() {
+    let mut run = run_with_phase(Phase::Stopped);
+    run.budget_id = Some("new".into());
+    run.agent_usd = run.limit_usd;
+    run.spent_usd = 0.004;
+    let view = budget_view(&budget(), [&run, &run]).unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (1.06, 23.94));
+    run.spent_usd = 0.000000000001;
+    assert_eq!(budget_view(&budget(), [&run]).unwrap().left_usd, 23.94);
+    run.spent_usd = 0.07;
+    assert_eq!(budget_view(&budget(), [&run]).unwrap().used_usd, 1.12);
+    // Three 20-minute runs at a dollar an hour cost one dollar altogether.
+    run.spent_usd = 1.0 / 3.0;
+    let view = budget_view(&budget(), [&run, &run, &run]).unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (2.05, 22.95));
+    let mut past = budget();
+    past.settled_usd = settle(&past, &run).unwrap();
+    assert_eq!(budget_view(&past, [&run, &run]).unwrap(), view);
+}
+
+#[test]
+fn invalid_budget_numbers_never_buy_a_run() {
+    let mut run = run_with_phase(Phase::Ready);
+    run.budget_id = Some("new".into());
+    for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let invalid = Budget {
+            settled_usd: bad,
+            ..budget()
+        };
+        assert!(budget_view(&invalid, [&run]).is_err());
+        for invalid in [
+            Run {
+                spent_usd: bad,
+                ..run.clone()
+            },
+            Run {
+                limit_usd: bad,
+                ..run.clone()
+            },
+            Run {
+                agent_usd: bad,
+                ..run.clone()
+            },
+        ] {
+            assert!(budget_view(&budget(), [&invalid]).is_err());
+        }
+    }
+    run.agent_usd = run.limit_usd + 0.01;
+    assert!(budget_view(&budget(), [&run]).is_err());
+}
+
+#[test]
+fn only_a_chat_of_one_to_two_hundred_characters_goes_on_a_card() {
+    assert!(check_chat(None).is_ok());
+    assert!(check_chat(Some("")).is_err());
+    assert!(check_chat(Some("a")).is_ok());
+    let chat = "é".repeat(200);
+    assert!(check_chat(Some(&chat)).is_ok());
+    assert!(check_chat(Some(&"é".repeat(201))).is_err());
+    let mut quote = run_with_phase(Phase::Storage).quote;
+    quote.chat = Some(chat.clone());
+    assert_eq!(Run::new("r".into(), quote, 0).chat, Some(chat));
+}
+
+#[test]
+fn only_the_last_32_steps_are_kept() {
+    let mut run = run_with_phase(Phase::WaitingGpu);
+    for at in 1..=40 {
+        run.set_phase(Phase::Queued, at);
+        run.set_phase(Phase::NoStock, at);
+        run.set_phase(Phase::WaitingGpu, at);
+    }
+    assert_eq!(run.steps.len(), 32);
+    assert_eq!(run.steps[0].at, 25);
+    assert_eq!(run.steps.last().unwrap().at, 40);
+    assert!(run.steps.windows(2).all(|s| s[0].step != s[1].step));
+}
+
+#[test]
+fn picture_setups_pin_every_choice_and_allow_no_text_settings() {
+    let setup = crate::runpod::pictures::first_setup();
+    assert!(check_setup(&setup).is_ok());
+    assert!(check_choices(&setup).is_ok());
+    assert_eq!(setup.gpus.len(), 4);
+    for change in [
+        |s: &mut Setup| s.model = "other/repo".into(),
+        |s: &mut Setup| s.revision.clear(),
+        |s: &mut Setup| s.revision = full_revision(),
+        |s: &mut Setup| s.gpus[3].count = 2,
+        |s: &mut Setup| s.args.push("--enforce-eager".into()),
+        |s: &mut Setup| s.gpus[2].args.push("--enforce-eager".into()),
+        |s: &mut Setup| s.context_tokens = 2048,
+        |s: &mut Setup| s.limit_usd = 0.0,
+    ] {
+        let mut bad = setup.clone();
+        change(&mut bad);
+        assert!(check_setup(&bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -357,10 +506,44 @@ fn setup_rejects_bad_volume_and_times() {
 
 #[test]
 fn setup_rejects_bad_limits() {
-    for limit in [0.49, 500.01, -1.0, f64::NAN, f64::INFINITY] {
+    for limit in [4.004, 0.49, 500.01, -1.0, f64::NAN, f64::INFINITY] {
         let mut s = setup();
         s.limit_usd = limit;
         assert!(check_setup(&s).is_err(), "{limit}");
+    }
+}
+
+#[test]
+fn old_quotes_default_to_text_only() {
+    let mut saved = serde_json::to_value(run_with_phase(Phase::Ready).quote).unwrap();
+    saved.as_object_mut().unwrap().remove("images");
+    let quote: Quote = serde_json::from_value(saved).unwrap();
+    assert!(!quote.images);
+}
+
+#[test]
+fn endpoint_images_follow_only_the_settings_used_for_this_gpu() {
+    use crate::runpod::pod::accepts_images;
+
+    let mut quote = run_with_phase(Phase::Ready).quote;
+    assert!(!accepts_images(&quote));
+    quote.images = true;
+    quote.setup.gpus.push(gpu_choice("gpu-2", 1));
+    quote.setup.gpus[1].args = strings(&["--language-model-only"]);
+    assert!(accepts_images(&quote));
+    quote.gpu_index = 1;
+    assert!(!accepts_images(&quote));
+    quote.setup.gpus[1].args = strings(&[r#"--limit-mm-per-prompt={"image":0}"#]);
+    assert!(!accepts_images(&quote));
+    quote.setup.gpus[1].args.clear();
+    for (limit, enabled) in [
+        (r#"{"video":0,"image":2}"#, true),
+        (r#"{"image": 0}"#, false),
+        (r#"{"image":{"count":0}}"#, false),
+        ("image=0,video=1", false),
+    ] {
+        quote.setup.args = strings(&["--limit-mm-per-prompt", limit]);
+        assert_eq!(accepts_images(&quote), enabled, "{limit}");
     }
 }
 
@@ -373,10 +556,12 @@ fn args_accept_every_allowed_flag() {
         "--disable-custom-all-reduce",
         "--enforce-eager",
         "--async-scheduling",
+        "--language-model-only",
     ]);
     assert!(check_args(&no_value).is_ok());
 
-    let cases: [(&str, &str); 20] = [
+    let cases: [(&str, &str); 21] = [
+        ("--limit-mm-per-prompt", r#"{"image":0}"#),
         ("--tensor-parallel-size", "2"),
         ("--pipeline-parallel-size", "1"),
         ("--data-parallel-size", "1"),
@@ -1030,6 +1215,27 @@ fn limit_minutes_handles_zero_rates_and_infinities() {
 }
 
 #[test]
+fn load_progress_uses_the_last_complete_bar_or_the_warmup_message() {
+    let mark = "Loading safetensors checkpoint shards:";
+    let log = format!("worker: {mark}  1% Completed|#|\r{mark}  68% Completed\r{mark} 75%");
+    assert_eq!(parse_load(&log), Some((0.68, false)));
+    assert_eq!(
+        parse_load(&format!("{mark} 100% Completed")),
+        Some((1.0, false))
+    );
+    assert_eq!(
+        parse_load(&format!("{log}\nLoading weights took 13 GiB")),
+        Some((1.0, true))
+    );
+    for bad in ["garbage", "99% Completed", "", "Loading weights"] {
+        assert_eq!(parse_load(bad), None);
+    }
+    for bad in ["101", "-1", "x", "4x", "0.5"] {
+        assert_eq!(parse_load(&format!("{mark} {bad}% Completed")), None);
+    }
+}
+
+#[test]
 fn parse_metrics_sums_labels_and_reads_both_names() {
     let text = r#"
 # HELP vllm:num_requests_running Number of requests running
@@ -1213,6 +1419,7 @@ fn apply_extend_adds_time_and_raises_limit() {
     let run = run_with_phase(Phase::Ready);
     let now = 1000;
     assert_eq!(apply_extend(&run, 30, 20.0, now), Ok((3600 + 1800, 20.0)));
+    assert!(apply_extend(&run, 30, 20.004, now).is_err());
     assert_eq!(apply_extend(&run, 30, 10.0, now), Ok((3600 + 1800, 10.0)));
     assert_eq!(apply_extend(&run, 30, 500.0, now), Ok((3600 + 1800, 500.0)));
     assert_eq!(apply_extend(&run, 0, 10.0, now), Ok((3600, 10.0)));
@@ -1220,7 +1427,13 @@ fn apply_extend_adds_time_and_raises_limit() {
 
 #[test]
 fn apply_extend_refuses_after_the_end_and_bad_limits() {
-    for phase in [Phase::Stopped, Phase::Failed] {
+    for phase in [
+        Phase::Stopped,
+        Phase::Failed,
+        Phase::Stopping,
+        Phase::NoStock,
+        Phase::Queued,
+    ] {
         let run = run_with_phase(phase);
         assert!(apply_extend(&run, 30, 20.0, 1000).is_err());
     }
@@ -1264,6 +1477,13 @@ fn start_only_goes_on_at_the_prices_on_the_card() {
     };
     assert_eq!(still_the_price(&quote, &cheaper), Ok(()));
     let rises = [
+        (
+            Prices {
+                gpu_hour: Some(1.001),
+                ..same()
+            },
+            "The GPU",
+        ),
         (
             Prices {
                 gpu_hour: Some(1.2),

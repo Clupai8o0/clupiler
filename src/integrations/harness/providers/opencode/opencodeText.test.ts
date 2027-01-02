@@ -269,3 +269,9 @@ it("deletes the generated-text session when generation is cancelled", async () =
     }),
   );
 });
+
+it("starts nothing when no OpenCode model was ever picked", async () => {
+  await expect(runOpenCodeTextPrompt({ cwd: "/repo", prompt: "private diff" })).rejects.toThrow("Choose an OpenCode model first");
+  expect(onStdout).toBeUndefined();
+  expect(harnessHttp).not.toHaveBeenCalled();
+});

@@ -2,6 +2,13 @@
 fetch() (
   unset RUNPOD_API_KEY PUBLIC_KEY VLLM_API_KEY HF_TOKEN HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
   export HF_HOME=/workspace/.clupiler/hf HF_XET_CHUNK_CACHE_SIZE_BYTES=0 HF_HUB_DISABLE_TELEMETRY=1
+  if ! python3 -c 'from huggingface_hub import HfApi, snapshot_download' 2>/dev/null; then
+    for attempt in 1 2 3; do
+      python3 -m pip install --break-system-packages --quiet --no-cache-dir --root-user-action=ignore \
+        huggingface_hub==2.9.0 hf_xet==1.8.2 && break
+      sleep 10
+    done
+  fi
   cat > /clupiler/download.py <<'PY'
 import json, os, threading, time
 
@@ -31,11 +38,17 @@ def wanted_files():
     info = HfApi(token=False).model_info(repo, revision=revision, files_metadata=True)
     if info.sha != revision:
         raise RuntimeError("Hugging Face returned another version of the model")
-    return {f.rfilename: f.size for f in info.siblings if not any(fnmatch(f.rfilename, s) for s in SKIP)}
+    files = {f.rfilename: f.size for f in info.siblings
+             if (allowed is None or f.rfilename in allowed)
+             and not any(fnmatch(f.rfilename, s) for s in SKIP)}
+    if allowed is not None and (not allowed or set(files) != set(allowed)):
+        raise RuntimeError("The pinned model is missing one of its files")
+    return files
 
 try:
     tell(state="downloading", done=0, total=0)
     from huggingface_hub import HfApi, snapshot_download
+    allowed = json.loads(os.environ["CL_FILES"]) if "CL_FILES" in os.environ else None
     files = wanted_files()
     total = sum(files.values())
     finished = threading.Event()
@@ -49,7 +62,7 @@ try:
         for attempt in range(5):
             try:
                 snapshot_download(repo, revision=revision, local_dir=target, ignore_patterns=list(SKIP),
-                                  token=False, max_workers=8)
+                                  allow_patterns=allowed, token=False, max_workers=8)
                 break
             except Exception as error:
                 print("download:", type(error).__name__)

@@ -1,5 +1,7 @@
 //! Plays Runpod, the pod and the clock. Money rules are checked after every round.
 use super::*;
+use crate::runpod::types::Step as RunStep;
+use crate::runpod::{answer_ask, claim_telling, extend, start_run, to_tell, told, QUOTE_LIFE};
 use std::collections::HashMap;
 use std::sync::MutexGuard;
 
@@ -47,9 +49,14 @@ struct Play {
     delete_fails: bool,
     status: serde_json::Value,
     log: String,
+    log_reads: u32,
+    log_fails: bool,
+    delay_log: bool,
+    delayed_log: Option<Box<dyn FnOnce() + Send>>,
     healthy: bool,
     linked: bool,
     metrics: Option<String>,
+    pictures: Option<Metrics>,
     links: u32,
     /// Prices now, and what a new GPU pod then costs.
     gpu_price: f64,
@@ -241,7 +248,7 @@ impl World for Fake {
         Ok(())
     }
     fn exec(&self, id: &str, command: &[&str]) -> Result<ExecOut, ApiError> {
-        let play = self.play();
+        let mut play = self.play();
         play.net()?;
         assert!(play.pods.iter().any(|p| p.view.id == id));
         if play.exec_down {
@@ -252,6 +259,11 @@ impl World for Fake {
         } else if command == pod::ASK_HOST_KEY {
             HOST_KEY.into()
         } else {
+            assert_eq!(command, pod::ASK_LOG);
+            play.log_reads += 1;
+            if play.log_fails {
+                return Err(ApiError::Unauthorized("log refused".into()));
+            }
             play.log.clone()
         };
         Ok(ExecOut {
@@ -260,6 +272,15 @@ impl World for Fake {
             code: Some(0),
             timed_out: false,
         })
+    }
+    fn read_log(&self, id: &str, report: impl FnOnce(ExecOut) + Send + 'static) {
+        if let Ok(out) = self.exec(id, pod::ASK_LOG) {
+            if self.play().delay_log {
+                self.play().delayed_log = Some(Box::new(move || report(out)));
+            } else {
+                report(out);
+            }
+        }
     }
     fn find_queued(&self, name: &str) -> Result<Vec<QueuedView>, ApiError> {
         let play = self.play();
@@ -328,7 +349,7 @@ impl World for Fake {
     fn model_secret(&self) -> Result<String, String> {
         Ok("clp-secret".into())
     }
-    fn open_link(&mut self, _: &str, _: &(String, u16, String), _: &str) -> Result<(), String> {
+    fn open_link(&mut self, _: &Run, _: &(String, u16, String), _: &str) -> Result<(), String> {
         let mut play = self.play();
         if play.offline {
             return Err("no network".into());
@@ -343,17 +364,21 @@ impl World for Fake {
     fn close_link(&mut self) {
         self.play().linked = false;
     }
-    fn healthy(&self) -> bool {
+    fn healthy(&self, _: &Run) -> bool {
         let play = self.play();
         play.healthy && play.linked && !play.offline
     }
-    fn metrics(&self) -> Option<String> {
+    fn metrics(&self, run: &Run) -> Option<Metrics> {
         let play = self.play();
-        play.metrics
-            .clone()
-            .filter(|_| play.linked && !play.offline)
+        if !play.linked || play.offline {
+            return None;
+        }
+        match run.quote.setup.kind {
+            Kind::Text => play.metrics.as_deref().map(rules::parse_metrics),
+            Kind::Image => play.pictures.clone(),
+        }
     }
-    fn forget_run(&self, _: &str) {}
+    fn forget_run(&self, _: &Run) {}
 }
 
 struct Stage {
@@ -377,6 +402,7 @@ fn metrics(running: u32, tokens: u32) -> Option<String> {
 
 fn a_run(needs_download: bool) -> Run {
     let setup = Setup {
+        kind: Kind::Text,
         id: "s".into(),
         name: "Test".into(),
         model: "org/model".into(),
@@ -394,12 +420,13 @@ fn a_run(needs_download: bool) -> Run {
         quiet_minutes: 15,
         limit_usd: 20.0,
     };
-    Run {
-        id: "run1".into(),
-        quote: Quote {
+    Run::new(
+        "run1".into(),
+        Quote {
             id: "q".into(),
+            chat: None,
             made_at: T0,
-            expires_at: T0 + 600,
+            expires_at: T0 + QUOTE_LIFE,
             setup,
             gpu_index: 0,
             gpu_name: "GPU".into(),
@@ -407,6 +434,7 @@ fn a_run(needs_download: bool) -> Run {
             stock: Stock::High,
             data_center: "DC".into(),
             model_bytes: 1_000_000,
+            images: false,
             volume_id: (!needs_download).then(|| "vol0".into()),
             needs_download,
             gpu_hour: 4.0,
@@ -419,28 +447,8 @@ fn a_run(needs_download: bool) -> Run {
             limit_minutes: 120,
             warnings: vec![],
         },
-        phase: Phase::Storage,
-        since: T0,
-        started_at: T0,
-        ready_at: None,
-        ended_at: None,
-        end_by: T0 + 120 * 60,
-        limit_usd: 20.0,
-        last_active: T0,
-        pods: vec![],
-        queued_id: None,
-        queued_name: None,
-        stop_wanted: None,
-        progress: None,
-        stop_reason: None,
-        note: None,
-        log: None,
-        live: Live::default(),
-        spent_usd: 0.0,
-        off_at: None,
-        off_why: None,
-        queue_asked: None,
-    }
+        T0,
+    )
 }
 
 fn temporary_run() -> Run {
@@ -454,6 +462,54 @@ fn temporary_run() -> Run {
 }
 
 impl Stage {
+    /// A fresh account with a card in each of two chats, before any paid call.
+    fn cards() -> Self {
+        let stage = Self::new(temporary_run());
+        // Shared writes prune against the host clock. Start the fake clock there too.
+        let now = crate::runpod::unix_now();
+        stage.fake.play().now = now;
+        stage
+            .engine
+            .shared
+            .change(|store| {
+                store.change_account(Some("mine".into()));
+                let mut card = store.run.take().unwrap().quote;
+                card.made_at = now;
+                card.expires_at = now + QUOTE_LIFE;
+                for chat in ["one", "two"] {
+                    card.id = chat.into();
+                    card.chat = Some(chat.into());
+                    store.put_quote(card.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        stage
+    }
+
+    fn budget(&self, amount: f64) {
+        self.engine
+            .shared
+            .change(|s| s.set_budget(amount, self.fake.now()))
+            .unwrap();
+    }
+
+    fn start(&self, id: &str, chat: Option<&str>, balance: f64) -> Result<StartAnswer, String> {
+        let store = self.engine.shared.get();
+        let card = store.quotes.iter().find(|q| q.id == id).unwrap();
+        let prices = self.fake.prices(card).unwrap();
+        self.engine
+            .shared
+            .change(|s| start_run(s, card, chat, &prices, balance, self.fake.now()))
+    }
+
+    fn extend(&self, minutes: u32, limit: f64, chat: Option<&str>) -> Result<ExtendAnswer, String> {
+        let id = self.run().id;
+        self.engine
+            .shared
+            .change(|s| extend(s, &id, minutes, limit, chat, self.fake.now()))
+    }
+
     fn new(run: Run) -> Self {
         let dir = std::env::temp_dir().join(format!("runpod-test-{}", uuid::Uuid::new_v4()));
         let shared = Shared::open(dir.join("runpod.json")).unwrap();
@@ -525,6 +581,663 @@ impl Stage {
         stage.until(Phase::Ready);
         stage
     }
+}
+
+#[test]
+fn agents_need_their_own_live_card_and_a_budget_for_this_account() {
+    let stage = Stage::cards();
+    let shared = &stage.engine.shared;
+    let start = || stage.start("one", Some("one"), 50.0);
+    assert!(stage.start("one", Some("two"), 50.0).is_err());
+    assert!(stage.start("one", Some(""), 50.0).is_err());
+    let refusal = start().unwrap();
+    assert!(!refusal.started && refusal.run_id.is_none());
+    assert!(refusal.why.unwrap().contains("No budget"));
+    stage.budget(19.99);
+    let why = start().unwrap().why.unwrap();
+    assert!(why.contains("$20.00") && why.contains("$19.99"));
+    stage.budget(20.0);
+    shared
+        .change(|s| {
+            s.budget.as_mut().unwrap().account = "elsewhere".into();
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().unwrap().started);
+    stage.budget(20.0);
+    stage.fake.pass(1800);
+    assert!(start().unwrap_err().contains("30 minutes"));
+    assert!(stage.start("one", None, 50.0).is_err());
+    assert!(shared.get().run.is_none());
+    assert!(stage.fake.play().asked.is_empty());
+}
+
+#[test]
+fn a_click_and_an_agent_both_check_the_key_price_balance_and_newest_card() {
+    let stage = Stage::cards();
+    let shared = &stage.engine.shared;
+    stage.budget(20.0);
+    for chat in [None, Some("one")] {
+        assert!(stage
+            .start("one", chat, 3.99)
+            .unwrap_err()
+            .contains("balance"));
+        assert!(stage.start("one", chat, f64::NAN).is_err());
+        stage.fake.play().gpu_price = 4.01;
+        assert!(stage
+            .start("one", chat, 50.0)
+            .unwrap_err()
+            .contains("went up"));
+        stage.fake.play().gpu_price = 4.0;
+        let mut store = shared.get();
+        let quote = store.quotes[0].clone();
+        let prices = stage.fake.prices(&quote).unwrap();
+        store.has_key = false;
+        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+        store.has_key = true;
+        store.quotes[0].id = "new".into();
+        assert!(start_run(&mut store, &quote, chat, &prices, 50.0, stage.fake.now()).is_err());
+    }
+    assert_eq!(shared.get().quotes.len(), 2);
+    let answer = stage.start("one", None, 50.0).unwrap();
+    assert!(answer.started);
+    let run = stage.run();
+    assert_eq!(answer.run_id, Some(run.id));
+    assert_eq!((run.agent_usd, run.budget_id), (0.0, None));
+    assert_eq!(shared.get().quotes.len(), 1);
+    assert_eq!(shared.get().quotes[0].id, "two");
+    for chat in [None, Some("two")] {
+        assert!(stage
+            .start("two", chat, 50.0)
+            .unwrap_err()
+            .contains("already on"));
+    }
+}
+
+#[test]
+fn two_starts_at_the_exact_limit_leave_one_reservation_and_one_card() {
+    let mut stage = Stage::cards();
+    stage.budget(20.0);
+    stage.fake.pass(1799);
+    let shared = &stage.engine.shared;
+    let cards = shared.get().quotes;
+    let start = |card: &Quote| {
+        let prices = stage.fake.prices(card).unwrap();
+        shared.change(|s| {
+            start_run(
+                s,
+                card,
+                card.chat.as_deref(),
+                &prices,
+                4.0,
+                stage.fake.now(),
+            )
+        })
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| start(&cards[0]));
+        let answers = [start(&cards[1]), other.join().unwrap()];
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| a.as_ref().is_ok_and(|r| r.started))
+                .count(),
+            1
+        );
+        assert!(answers
+            .iter()
+            .any(|a| a.as_ref().is_err_and(|e| e.contains("already on"))));
+    });
+    stage.relaunch();
+    let store = stage.engine.shared.get();
+    assert_eq!(store.quotes.len(), 1);
+    assert_ne!(store.quotes[0].chat, stage.run().chat);
+    assert_eq!(stage.run().agent_usd, 20.0);
+    assert_eq!(
+        stage.run().budget_id,
+        store.budget.as_ref().map(|b| b.id.clone())
+    );
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.0);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopping);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .used_usd,
+        20.0
+    );
+    stage.until(Phase::Stopped);
+    let view = stage.engine.shared.get().budget_view().unwrap().unwrap();
+    assert!(view.used_usd >= stage.run().spent_usd && view.used_usd < stage.run().spent_usd + 0.01);
+}
+
+#[test]
+fn only_storage_that_is_still_ours_can_be_started_without_a_click() {
+    let stage = Stage::cards();
+    stage.budget(20.0);
+    let shared = &stage.engine.shared;
+    let start = || stage.start("one", Some("one"), 50.0).unwrap();
+    shared
+        .change(|s| {
+            let q = &mut s.quotes[0];
+            q.setup.temporary = false;
+            q.storage_month = 7.0;
+            q.download_hour = 0.1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(start().why.unwrap().contains("$7.00 a month"));
+    shared
+        .change(|s| {
+            s.quotes[0].volume_id = Some("kept".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().started);
+    shared
+        .change(|s| {
+            s.volumes.push(OwnVolume {
+                id: Some("kept".into()),
+                name: "name".into(),
+                size_gb: 100,
+                gb_month: 0.07,
+                account: "another".into(),
+                asked_at: T0,
+                made_for: String::new(),
+                data_center: "DC".into(),
+                models: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+    assert!(!start().started);
+    shared
+        .change(|s| {
+            s.volumes[0].account = s.account.clone();
+            Ok(())
+        })
+        .unwrap();
+    assert!(start().started);
+}
+
+#[test]
+fn only_the_budget_that_started_a_run_can_grant_time_alone() {
+    let mut stage = Stage::cards();
+    let chat = Some("one");
+    stage.budget(20.10);
+    assert!(stage.start("one", chat, 50.0).unwrap().started);
+    stage.relaunch();
+    let before = stage.run().end_by;
+    assert!(stage.extend(10, 20.0, chat).unwrap().done);
+    let refusal = stage.extend(15, 20.11, chat).unwrap();
+    assert!(!refusal.done && refusal.why.unwrap().contains("$0.10 left"));
+    assert_eq!(stage.run().end_by, before + 600);
+    assert!(stage.extend(15, 20.10, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 20.10);
+    assert_eq!(stage.run().end_by, before + 1500);
+    assert!(stage.engine.shared.get().asks.is_empty());
+    assert!(stage.extend(10, 20.10, chat).unwrap().done);
+    let old = stage.run().budget_id;
+    stage.budget(1.0);
+    assert_ne!(stage.run().budget_id, old);
+    let view = stage.engine.shared.get().budget_view().unwrap().unwrap();
+    assert_eq!((view.used_usd, view.left_usd), (20.10, 0.0));
+    assert!(!stage.extend(10, 20.10, chat).unwrap().done);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            s.clear_budget();
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.engine.shared.get().budget.is_none());
+    assert!(!stage.extend(10, 20.11, chat).unwrap().done);
+    assert_eq!(stage.run().limit_usd, 20.10);
+    stage.budget(21.0);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .left_usd,
+        0.90
+    );
+    assert!(stage.extend(0, 21.0, chat).unwrap().done);
+}
+
+#[test]
+fn agent_raises_on_a_clicked_run_never_buy_permission_for_time_alone() {
+    let stage = Stage::cards();
+    let chat = Some("two");
+    stage.budget(2.0);
+    stage.start("one", None, 50.0).unwrap();
+    assert!(!stage.extend(1, 20.0, chat).unwrap().done);
+    assert!(stage.extend(10, 21.0, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 1.0);
+    assert!(stage.run().budget_id.is_some());
+    let ask = stage.extend(10, 21.0, chat).unwrap().ask_id.unwrap();
+    stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .unwrap();
+    assert_eq!(stage.run().agent_usd, 1.0);
+    let ask = stage.extend(0, 24.0, chat).unwrap().ask_id.unwrap();
+    stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .unwrap();
+    assert_eq!(stage.run().agent_usd, 1.0);
+    assert_eq!(stage.run().limit_usd, 24.0);
+    assert!(stage.extend(0, 25.0, chat).unwrap().done);
+    assert_eq!(stage.run().agent_usd, 2.0);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            s.run.as_mut().unwrap().budget_id = Some("different".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!stage.extend(0, 26.0, chat).unwrap().done);
+    assert_eq!(stage.run().limit_usd, 25.0);
+}
+
+#[test]
+fn refused_extensions_are_errors_for_clicks_and_agents_without_asking() {
+    let stage = Stage::cards();
+    stage.start("one", None, 50.0).unwrap();
+    let old = stage.run();
+    assert!(stage.extend(1, 21.0, Some("")).is_err());
+    for chat in [None, Some("one")] {
+        for (minutes, limit) in [(0, 19.99), (1, 500.01), (1, f64::NAN), (1440, 20.0)] {
+            assert!(stage.extend(minutes, limit, chat).is_err());
+        }
+        assert!(stage
+            .engine
+            .shared
+            .change(|s| extend(s, "other", 1, 21.0, chat, T0))
+            .is_err());
+        for phase in [
+            Phase::Stopping,
+            Phase::Stopped,
+            Phase::Failed,
+            Phase::Queued,
+        ] {
+            let mut store = stage.engine.shared.get();
+            store.run.as_mut().unwrap().set_phase(phase, T0);
+            assert!(extend(&mut store, &old.id, 1, 21.0, chat, T0).is_err());
+        }
+    }
+    assert_eq!(stage.run(), old);
+    want_stop(&stage);
+    assert!(stage.extend(1, 21.0, Some("one")).is_err());
+    assert!(stage.engine.shared.get().asks.is_empty());
+}
+
+#[test]
+fn history_eviction_settles_the_oldest_run_in_the_same_save_as_the_start() {
+    let mut stage = Stage::cards();
+    stage.budget(22.0);
+    let shared = &stage.engine.shared;
+    shared
+        .change(|s| {
+            let mut run = temporary_run();
+            run.set_phase(Phase::Stopped, T0);
+            s.run = Some(run.clone());
+            for i in 0..store::PAST_RUNS {
+                run.id = format!("old{i}");
+                s.past.push(run.clone());
+            }
+            let oldest = s.past.last_mut().unwrap();
+            oldest.budget_id = s.budget.as_ref().map(|b| b.id.clone());
+            oldest.agent_usd = 1.0;
+            oldest.spent_usd = 21.001;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!stage.start("one", Some("one"), 50.0).unwrap().started);
+    assert_eq!(shared.get().budget.unwrap().settled_usd, 0.0);
+    shared
+        .change(|s| {
+            s.past.last_mut().unwrap().spent_usd = 21.0;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.start("one", Some("one"), 50.0).unwrap().started);
+    stage.relaunch();
+    let store = stage.engine.shared.get();
+    assert_eq!(store.past.len(), store::PAST_RUNS);
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 0.0);
+    assert_eq!(store.budget.unwrap().settled_usd, 2.0);
+}
+
+#[test]
+fn a_sold_out_run_can_only_be_replaced_by_a_click() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.fake.play().sold_out = true;
+    stage.start("one", Some("one"), 50.0).unwrap();
+    stage.until(Phase::NoStock);
+    assert!(stage.start("two", Some("two"), 50.0).is_err());
+    let old = stage.run();
+    stage.start("two", None, 50.0).unwrap();
+    let shared = &stage.engine.shared;
+    assert_eq!(shared.get().past[0].phase, Phase::Stopped);
+    assert!(shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &old.id))).unwrap());
+    assert_eq!(stage.run().agent_usd, 0.0);
+}
+
+#[test]
+fn no_start_or_approval_counts_if_its_reservation_cannot_be_saved() {
+    let stage = Stage::cards();
+    stage.budget(20.0);
+    let shared = &stage.engine.shared;
+    let before = shared.get();
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    assert!(stage.start("one", Some("one"), 50.0).is_err());
+    assert_eq!(shared.get(), before);
+    std::fs::remove_file(&stage.dir).unwrap();
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let ask = stage.extend(10, 25.0, Some("one")).unwrap().ask_id.unwrap();
+    let before = shared.get();
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+    std::fs::write(&stage.dir, "full").unwrap();
+    assert!(shared
+        .change(|s| answer_ask(s, &ask, true, stage.fake.now()))
+        .is_err());
+    assert_eq!(shared.get(), before);
+    std::fs::remove_file(&stage.dir).unwrap();
+}
+
+#[test]
+fn tell_the_chat_about_a_failed_start_and_a_ready_it_missed() {
+    let mut stage = Stage::cards();
+    stage.budget(20.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    stage.fake.play().refuse = true;
+    stage.until(Phase::Failed);
+    let shared = &stage.engine.shared;
+    let id = stage.run().id;
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    stage.start("two", Some("two"), 50.0).unwrap();
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let id = stage.run().id;
+    let shared = &stage.engine.shared;
+    let end = stage.run().ended_at.unwrap();
+    assert!(to_tell(&mut shared.get(), &id, end + 86_400).is_none());
+    assert!(to_tell(&mut shared.get(), &id, end).is_some());
+    assert!(shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(!shared.change(|s| Ok(told(s, &id))).unwrap());
+    assert!(to_tell(&mut shared.get(), &id, end).is_none());
+}
+
+#[test]
+fn steps_follow_a_kept_run_from_storage_to_turning_off() {
+    let mut stage = Stage::new(a_run(true));
+    stage.fake.pass(2);
+    stage.until(Phase::Downloading);
+    stage.fake.play().status = serde_json::json!({"state":"done"});
+    stage.until(Phase::WaitingGpu);
+    stage.fake.play().status = serde_json::json!({"state":"loading"});
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    stage.relaunch();
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"downloading","at":T0+2},
+            {"step":"waitingGpu","at":T0+7},
+            {"step":"starting","at":T0+12},
+            {"step":"loading","at":T0+17},
+            {"step":"ready","at":T0+22},
+            {"step":"stopping","at":T0+27}
+        ])
+    );
+}
+
+#[test]
+fn a_temporary_download_is_one_step_even_if_the_link_came_first() {
+    for linked in [true, false] {
+        let mut stage = Stage::new(temporary_run());
+        stage.until(if linked {
+            Phase::Loading
+        } else {
+            Phase::Starting
+        });
+        stage.fake.play().status = serde_json::json!({"state":"downloading","done":4,"total":10});
+        let download = stage.fake.now();
+        stage.step();
+        stage.fake.pass(20);
+        stage.step();
+        assert_eq!(stage.fake.play().log_reads, 0);
+        stage.relaunch();
+        let began = download + 25;
+        stage.fake.pass(10);
+        stage.fake.play().status = serde_json::json!({"state":"loading","at":began});
+        stage.step();
+        stage.fake.pass(20);
+        stage.fake.play().healthy = true;
+        stage.until(Phase::Ready);
+        want_stop(&stage);
+        stage.until(Phase::Stopped);
+        assert_eq!(
+            serde_json::to_value(stage.run()).unwrap()["steps"],
+            serde_json::json!([
+                {"step":"storage","at":T0},
+                {"step":"waitingGpu","at":T0},
+                {"step":"starting","at":T0+5},
+                {"step":"downloading","at":download},
+                {"step":"loading","at":began},
+                {"step":"ready","at":download+50},
+                {"step":"stopping","at":download+55}
+            ])
+        );
+    }
+}
+
+#[test]
+fn loading_reads_the_log_sparingly_and_never_goes_backwards() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 63% Completed".into();
+    stage.step();
+    assert_eq!(stage.run().loaded, Some(0.63));
+    assert!(!stage.run().warming);
+    let saved = store::read(&stage.engine.shared.path).unwrap();
+    assert_eq!(saved.run.unwrap().loaded, None);
+    stage.fake.pass(14);
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 1);
+    stage.fake.pass(1);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 10% Completed".into();
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    assert_eq!(stage.run().loaded, Some(0.63));
+    stage.fake.pass(15);
+    stage.fake.play().log = "Loading weights took 2.5 seconds".into();
+    stage.step();
+    assert_eq!(stage.run().loaded, Some(1.0));
+    assert!(stage.run().warming);
+    stage.fake.pass(15);
+    stage.fake.play().healthy = true;
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Ready);
+    assert_eq!(stage.run().loaded, None);
+    assert!(!stage.run().warming);
+    assert_eq!(stage.fake.play().log_reads, 3);
+}
+
+#[test]
+fn a_late_log_cannot_put_load_progress_back_after_a_stop() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading weights took 8 seconds".into();
+    stage.fake.play().delay_log = true;
+    stage.step();
+    let finish = stage.fake.play().delayed_log.take().unwrap();
+    want_stop(&stage);
+    stage.step();
+    finish();
+    let run = stage.run();
+    assert_eq!(run.phase, Phase::Stopping);
+    assert_eq!(run.loaded, None);
+    assert!(!run.warming);
+}
+
+#[test]
+fn a_refused_log_changes_nothing_and_does_not_hold_up_the_model() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading safetensors checkpoint shards: 42% Completed".into();
+    stage.step();
+    stage.fake.pass(15);
+    stage.fake.play().log_fails = true;
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    assert_eq!(stage.engine.problem, None);
+    assert!(!stage.engine.refused());
+    assert_eq!(stage.run().phase, Phase::Loading);
+    assert_eq!(stage.run().loaded, Some(0.42));
+    stage.step();
+    assert_eq!(stage.fake.play().log_reads, 2);
+    stage.fake.play().healthy = true;
+    stage.step();
+    assert_eq!(stage.run().phase, Phase::Ready);
+}
+
+#[test]
+fn a_picture_run_uses_the_same_budget_and_never_sends_a_model_secret() {
+    let mut stage = Stage::cards();
+    stage.budget(1.50);
+    stage
+        .engine
+        .shared
+        .change(|s| {
+            let card = &mut s.quotes[0];
+            card.setup = crate::runpod::pictures::first_setup();
+            card.model_bytes = crate::runpod::pictures::model(&card.setup)?.facts().bytes;
+            card.limit_usd = card.setup.limit_usd;
+            Ok(())
+        })
+        .unwrap();
+    assert!(stage.start("one", Some("one"), 20.0).unwrap().started);
+    assert_eq!(stage.run().agent_usd, 1.50);
+    assert_eq!(
+        stage
+            .engine
+            .shared
+            .get()
+            .budget_view()
+            .unwrap()
+            .unwrap()
+            .left_usd,
+        0.0
+    );
+    stage.until(Phase::Loading);
+    stage.fake.play().log = "Loading weights took 2 seconds".into();
+    stage.step();
+    {
+        let play = stage.fake.play();
+        assert_eq!(play.log_reads, 0);
+        let spec = &play.asked[0];
+        assert_eq!(spec.image, pod::COMFY_IMAGE);
+        assert_eq!(spec.args, pod::comfy_command());
+        assert_eq!(spec.disk_gb, 42);
+        assert_eq!(spec.ports, ["22/tcp"]);
+        assert!(spec.stop_at.is_some() && spec.volume.is_none());
+        let env = &crate::runpod::api::new_pod_body(spec).unwrap()["env"];
+        assert!(env.get("VLLM_API_KEY").is_none() && env.get("RUNPOD_API_KEY").is_none());
+        assert!(env.get("CL_ARGS").is_none());
+        assert_eq!(env["CL_FETCH"], "1");
+        let files: Vec<String> = serde_json::from_str(env["CL_FILES"].as_str().unwrap()).unwrap();
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|f| f.starts_with("split_files/")));
+    }
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    let mut reading = Metrics {
+        known: true,
+        ..Metrics::default()
+    };
+    stage.fake.play().pictures = Some(reading.clone());
+    stage.step();
+    for (running, waiting, newest) in [
+        (1., 0., None),
+        (0., 2., None),
+        (0., 0., Some("a")),
+        (0., 0., Some("b")),
+    ] {
+        stage.fake.pass(130);
+        reading.running = running;
+        reading.waiting = waiting;
+        reading.newest = newest.map(String::from);
+        stage.fake.play().pictures = Some(reading.clone());
+        stage.step();
+        let run = stage.run();
+        assert_eq!(run.last_active, stage.fake.now());
+        assert_eq!(run.live.tokens_per_second, 0.0);
+        assert_eq!(
+            (run.live.running, run.live.waiting),
+            (running as u32, waiting as u32)
+        );
+    }
+    let last = stage.run().last_active;
+    stage.fake.pass(30);
+    stage.step();
+    assert_eq!(stage.run().last_active, last);
+    stage.fake.pass(570);
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.run().stop_reason, Some(StopReason::Quiet));
+}
+
+#[test]
+fn a_kept_picture_model_downloads_only_the_selected_files_on_the_cpu() {
+    let mut run = a_run(true);
+    run.quote.setup = crate::runpod::pictures::first_setup();
+    run.quote.setup.temporary = false;
+    let mut stage = Stage::new(run);
+    stage.until(Phase::Downloading);
+    stage.fake.play().status = serde_json::json!({"state":"done"});
+    stage.until(Phase::Loading);
+    let play = stage.fake.play();
+    let [cpu, gpu] = play.asked.as_slice() else {
+        panic!("expected two pods")
+    };
+    assert_eq!(cpu.image, pod::DOWNLOAD_IMAGE);
+    assert!(cpu
+        .env
+        .iter()
+        .any(|(key, value)| key == "CL_FILES" && value.contains("qwen_3_4b")));
+    assert_eq!(cpu.volume, gpu.volume);
+    assert!(gpu.volume.is_some());
+    assert_eq!(gpu.image, pod::COMFY_IMAGE);
+    assert_eq!(gpu.disk_gb, pod::COMFY_DISK_GB);
+    assert!(!gpu
+        .env
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "CL_FETCH" | "VLLM_API_KEY")));
 }
 
 #[test]
@@ -626,6 +1339,13 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         stage.step();
         assert_eq!(stage.run().phase, Phase::Loading);
         assert_eq!(stage.run().since, began);
+        assert_eq!(
+            stage.run().steps.last(),
+            Some(&StepAt {
+                step: RunStep::Loading,
+                at: began
+            })
+        );
         assert_eq!(stage.run().progress, None);
     }
     // The link came up while the download's status was missed, and the Mac slept until loading.
@@ -642,6 +1362,22 @@ fn loading_done_while_the_app_was_away_counts_towards_the_load_time() {
         let status = serde_json::json!({"state":"loading","at":at});
         assert_eq!(load_began(&status, 100, 200), Some(since));
     }
+}
+
+#[test]
+fn the_gpu_can_be_loading_before_we_hear_that_it_started() {
+    let mut stage = Stage::new(a_run(false));
+    stage.until(Phase::WaitingGpu);
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.fake.pass(60);
+    stage.fake.play().status = serde_json::json!({"state":"loading","at":T0+30});
+    stage.until(Phase::Loading);
+    stage.step();
+    let run = stage.run();
+    assert_eq!(run.since, T0 + 30);
+    assert_eq!(run.steps.last().unwrap().at, run.since);
+    assert!(run.steps.windows(2).all(|s| s[0].at <= s[1].at));
 }
 
 #[test]
@@ -686,9 +1422,14 @@ fn a_healthy_model_answers_even_if_the_last_download_status_is_lost() {
     assert_eq!(stage.run().progress, Some(0.0));
     stage.fake.play().exec_down = true;
     stage.fake.play().healthy = true;
+    stage.fake.pass(10);
     stage.step();
     assert_eq!(stage.run().phase, Phase::Ready);
     assert_eq!(stage.run().progress, None);
+    let run = stage.run();
+    let loading = run.steps[run.steps.len() - 2];
+    assert_eq!(loading.step, RunStep::Loading);
+    assert_eq!(Some(loading.at), run.ready_at);
 }
 
 #[test]
@@ -775,7 +1516,11 @@ fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
         .engine
         .shared
         .change(|store| {
-            store.run.as_mut().unwrap().phase = Phase::WaitingGpu;
+            store
+                .run
+                .as_mut()
+                .unwrap()
+                .set_phase(Phase::WaitingGpu, stage.fake.now());
             Ok(())
         })
         .unwrap();
@@ -786,13 +1531,32 @@ fn a_temporary_gpu_can_be_retried_or_queued_without_storage() {
     stage.until(Phase::Loading);
     assert_eq!(stage.fake.play().asked.len(), 2);
     assert_eq!(stage.fake.play().running(), 1);
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"waitingGpu","at":T0},
+            {"step":"starting","at":T0+10},
+            {"step":"loading","at":T0+15}
+        ])
+    );
 
     let mut stage = Stage::new(temporary_run());
     queue_up(&mut stage);
     stage.relaunch();
+    stage.fake.pass(20);
     deliver(&stage);
     stage.step();
     assert_eq!(stage.run().phase, Phase::Starting);
+    assert_eq!(
+        serde_json::to_value(stage.run()).unwrap()["steps"],
+        serde_json::json!([
+            {"step":"storage","at":T0},
+            {"step":"waitingGpu","at":T0},
+            {"step":"queued","at":T0+10},
+            {"step":"starting","at":T0+30}
+        ])
+    );
     let play = stage.fake.play();
     assert!(play.pods[0].view.stop_at.is_some());
     let queued = play.asked.last().unwrap();
@@ -897,7 +1661,7 @@ fn queue_up(stage: &mut Stage) -> String {
         .shared
         .change(|store| {
             let run = store.run.as_mut().unwrap();
-            run.phase = Phase::Queued;
+            run.set_phase(Phase::Queued, now);
             run.queued_name = Some("clupiler-mac1-run1-gpu-1-q1".into());
             run.end_by = now + QUEUE_WAIT;
             Ok(())
@@ -950,6 +1714,38 @@ fn a_queued_pod_keeps_one_end_time_from_its_real_start() {
     }
     assert_eq!(stage.run().end_by, made + 120 * 60);
     assert_eq!(stage.run().pods[0].asked_at, made);
+}
+
+#[test]
+fn a_gpu_from_the_queue_that_vanished_is_not_followed_by_another() {
+    vanished(false);
+}
+
+#[test]
+fn a_place_in_the_queue_that_vanished_is_not_followed_by_another() {
+    vanished(true);
+}
+
+fn vanished(place_too: bool) {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    queue_up(&mut stage);
+    let granted = stage.run().agent_usd;
+    deliver(&stage);
+    stage.fake.play().pods.clear();
+    if place_too {
+        stage.fake.play().queue.clear();
+    }
+    let asked = stage.fake.play().asked.len();
+    stage.until(Phase::Failed);
+    assert_eq!(stage.fake.play().asked.len(), asked);
+    // It may have run while no one looked, so its part of the budget stays used.
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0 - granted);
 }
 
 #[test]
@@ -1021,6 +1817,138 @@ fn want_stop(stage: &Stage) {
 }
 
 #[test]
+fn a_request_last_seen_in_another_window_cannot_be_approved_twice() {
+    let mut stage = Stage::ready();
+    let shared = &stage.engine.shared;
+    let now = stage.fake.now().max(crate::runpod::unix_now());
+    let before = stage.run();
+    let ask = |chat: &str| {
+        let answer = shared
+            .change(|s| extend(s, "run1", 20, 25.0, Some(chat), now))
+            .unwrap();
+        assert!(!answer.done);
+        assert!(answer.why.unwrap().contains("No budget"));
+        answer.ask_id.unwrap()
+    };
+    let first = ask("one");
+    let second = ask("two");
+    assert_eq!(stage.run(), before);
+    let asks = shared.get().asks;
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].chat, "two");
+    assert_eq!(asks[0].expires_at, now + 1800);
+    let answer = |id: &str, yes, at| shared.change(|s| answer_ask(s, id, yes, at));
+    assert!(answer(&first, true, now).is_err());
+    assert!(answer(&second, true, now + 1800).is_err());
+    answer(&second, false, now).unwrap();
+    assert!(shared.get().asks.is_empty());
+    assert_eq!(stage.run(), before);
+    let third = ask("one");
+    answer(&third, true, now + 1799).unwrap();
+    assert!(answer(&third, true, now + 1799).is_err());
+    assert!(shared.get().asks.is_empty());
+    assert_eq!(stage.run().limit_usd, 25.0);
+    assert_eq!(stage.run().end_by, before.end_by + 1200);
+    assert_eq!(stage.run().agent_usd, 0.0);
+    let stale = ask("one");
+    shared
+        .change(|s| extend(s, "run1", 0, 26.0, None, now))
+        .unwrap();
+    assert!(answer(&stale, true, now).is_err());
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    stage.relaunch();
+    assert!(stage.engine.shared.get().asks.is_empty());
+    assert!(stage
+        .engine
+        .shared
+        .change(|s| answer_ask(s, &stale, true, now))
+        .is_err());
+}
+
+#[test]
+fn a_window_that_closed_before_telling_leaves_it_to_another() {
+    let mut telling = std::collections::HashMap::new();
+    assert!(claim_telling(&mut telling, "run1", "main", 0));
+    assert!(claim_telling(&mut telling, "run1", "main", 1));
+    assert!(claim_telling(&mut telling, "run2", "two", 1));
+    assert!(!claim_telling(&mut telling, "run1", "two", 60));
+    assert!(claim_telling(&mut telling, "run1", "two", 61));
+    assert!(!claim_telling(&mut telling, "run1", "main", 62));
+}
+
+#[test]
+fn a_pod_that_never_answered_keeps_its_part_of_the_budget() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |over: bool, loose: bool| {
+        stage
+            .engine
+            .shared
+            .change(|s| {
+                let run = s.run.as_mut().unwrap();
+                run.phase = if over {
+                    Phase::Stopped
+                } else {
+                    Phase::Starting
+                };
+                run.spent_usd = 0.0;
+                s.loose = vec![];
+                if loose {
+                    s.loose.push(Loose {
+                        name: "pod".into(),
+                        run: run.id.clone(),
+                        account: s.account.clone(),
+                        until: T0,
+                        nothing: false,
+                    });
+                }
+                Ok(s.budget_view()?.unwrap().left_usd)
+            })
+            .unwrap()
+    };
+    let granted = stage.run().limit_usd;
+    assert_eq!(left(false, false), 40.0 - granted);
+    assert_eq!(left(true, true), 40.0 - granted);
+    assert_eq!(left(true, false), 40.0);
+    // Nothing ever showed up, but it may have run while no one looked.
+    assert_eq!(left(true, true), 40.0 - granted);
+    let passed = T0 - stage.fake.now() + 61;
+    stage.fake.pass(passed);
+    stage.engine.step();
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(
+        store.budget_view().unwrap().unwrap().left_usd,
+        40.0 - granted
+    );
+}
+
+#[test]
+fn only_one_window_can_tell_a_chat_even_after_relaunch_and_failure() {
+    let mut run = a_run(false);
+    run.chat = Some("chat".into());
+    let mut stage = Stage::new(run);
+    let claim = |shared: &Shared| shared.change(|s| Ok(told(s, "run1"))).unwrap();
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", T0).is_none());
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    let shared = &stage.engine.shared;
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| claim(shared));
+        assert_ne!(claim(shared), other.join().unwrap());
+    });
+    stage.relaunch();
+    assert!(stage.run().told);
+    stage.fake.play().healthy = false;
+    stage.fake.play().status = serde_json::json!({"state":"failed"});
+    stage.until(Phase::Failed);
+    assert!(!claim(&stage.engine.shared));
+    assert!(!claim(&Stage::ready().engine.shared));
+}
+
+#[test]
 fn a_lost_queue_answer_never_leaves_a_second_place() {
     let mut stage = Stage::new(a_run(false));
     let id = queue_up(&mut stage);
@@ -1087,6 +2015,77 @@ fn stop_while_queued_leaves_the_queue() {
         .queue
         .values()
         .any(|q| q.status == "QUEUED"));
+}
+
+#[test]
+fn a_cancelled_place_in_the_queue_gives_its_budget_back() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let left = |stage: &Stage| {
+        let view = stage.engine.shared.get().budget_view();
+        view.unwrap().unwrap().left_usd
+    };
+    queue_up(&mut stage);
+    assert!(left(&stage) < 40.0);
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    // Still looked for, but Runpod said that nothing came of it.
+    assert!(stage.engine.shared.get().loose[0].nothing);
+    assert_eq!(left(&stage), 40.0);
+    stage.fake.pass(2 * UNANSWERED);
+    stage.engine.step();
+    assert!(stage.engine.shared.get().loose.is_empty());
+    assert_eq!(left(&stage), 40.0);
+}
+
+#[test]
+fn a_pod_runpod_was_never_asked_for_costs_the_budget_nothing() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    // As after a crash between saving the record and the call itself.
+    let asked_at = stage.fake.now();
+    let edit = |s: &mut Store| {
+        let run = s.run.as_mut().unwrap();
+        run.set_phase(Phase::Starting, asked_at);
+        run.pods.push(PodRecord {
+            name: "clupiler-mac1-run1-gpu-1".into(),
+            id: None,
+            kind: PodKind::Gpu,
+            asked_at,
+            tried_at: asked_at,
+            ended_at: None,
+            rate: 1.0,
+            stop_at: None,
+            paid: 0.0,
+            rate_from: None,
+            late: false,
+        });
+        Ok(())
+    };
+    stage.engine.shared.change(edit).unwrap();
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let store = stage.engine.shared.get();
+    assert!(store.loose.is_empty());
+    assert_eq!(store.budget_view().unwrap().unwrap().left_usd, 40.0);
+}
+
+#[test]
+fn a_chat_that_took_the_message_as_the_gpu_turned_off_is_not_told_twice() {
+    let mut run = a_run(false);
+    run.chat = Some("chat".into());
+    let mut stage = Stage::new(run);
+    stage.fake.play().healthy = true;
+    stage.until(Phase::Ready);
+    want_stop(&stage);
+    stage.until(Phase::Stopping);
+    let shared = &stage.engine.shared;
+    assert!(shared.change(|s| Ok(told(s, "run1"))).unwrap());
+    stage.until(Phase::Stopped);
+    let now = stage.fake.now();
+    assert!(to_tell(&mut stage.engine.shared.get(), "run1", now).is_none());
 }
 
 #[test]
@@ -1644,6 +2643,24 @@ fn a_repeat_that_is_refused_never_brings_a_second_pod() {
 }
 
 #[test]
+fn a_lost_answer_and_then_sold_out_ends_the_run() {
+    let mut stage = Stage::new(a_run(false));
+    stage.step();
+    stage.fake.play().lose_answer = true;
+    stage.step();
+    stage.fake.play().pods.clear();
+    stage.fake.play().sold_out = true;
+    for _ in 0..40 {
+        stage.fake.pass(30);
+        stage.step();
+        assert_ne!(stage.run().phase, Phase::NoStock);
+    }
+    assert_eq!(stage.run().phase, Phase::Failed);
+    assert_eq!(stage.run().pods.len(), 1);
+    assert!(!stage.engine.shared.get().loose.is_empty());
+}
+
+#[test]
 fn a_pod_that_turns_up_after_the_stop_is_removed_and_counted() {
     let mut stage = Stage::new(a_run(false));
     stage.step();
@@ -1884,6 +2901,7 @@ fn another_account_is_never_searched_for_loose_ends() {
             run: "run1".into(),
             account: "one".into(),
             until,
+            nothing: false,
         });
         Ok(())
     };
@@ -2055,11 +3073,7 @@ fn a_known_place_that_can_not_be_read_yet_is_waited_for() {
     assert_eq!(stage.engine.problem, None);
     // Gone for good.
     stage.fake.play().queue.clear();
-    for _ in 0..5 {
-        stage.fake.pass(30);
-        stage.step();
-    }
-    assert_eq!(stage.run().phase, Phase::NoStock);
+    stage.until(Phase::Failed);
 }
 
 #[test]
