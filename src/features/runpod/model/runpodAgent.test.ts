@@ -115,6 +115,7 @@ const snapshot: RunpodSnapshot = {
   setups: [],
   volumes: [],
   unknown: [],
+  unknownAt: 120,
   selfStopProven: true,
   problem: null,
   localUrl: "http://127.0.0.1:8000/v1",
@@ -249,16 +250,13 @@ describe("runpod agent actions", () => {
     expect(proposed).toMatchObject({ coversHours: 40 / 9.1 });
   });
 
-  it.each([50, null])("uses a saved balance of %s when a fresh read fails", async (balanceUsd) => {
-    const d = deps({
-      balance: vi.fn().mockRejectedValue("Offline"),
-      state: async () => ({ ...snapshot, balanceUsd }),
-    });
-    expect(await handleRunpodAction("runpod.status", {}, d)).toMatchObject({
-      balanceUsd, coversHours: balanceUsd === null ? null : 25,
-    });
-    expect(await handleRunpodAction("runpod.propose", { setup: setupInput }, d)).toMatchObject({ balanceUsd });
-    expect(d.balance).toHaveBeenCalledTimes(2);
+  it("never passes on an old balance, or a time that leaves out other pods", async () => {
+    const offline = deps({ balance: vi.fn().mockRejectedValue("Offline"), state: async () => ({ ...snapshot, balanceUsd: 50 }) });
+    const unknown = { balanceUsd: null, coversHours: null };
+    expect(await handleRunpodAction("runpod.status", {}, offline)).toMatchObject(unknown);
+    expect(await handleRunpodAction("runpod.propose", { setup: setupInput }, offline)).toMatchObject(unknown);
+    const old = deps({ state: async () => ({ ...snapshot, unknownAt: snapshot.now - 121 }) });
+    expect(await handleRunpodAction("runpod.status", {}, old)).toMatchObject({ balanceUsd: 40, coversHours: null });
   });
 
   it("stops only the current run and can read an older bill", async () => {

@@ -46,6 +46,8 @@ struct Seen {
     /// Dollars and when we asked. A pod check may succeed even if this failed.
     balance: Option<(f64, i64)>,
     checked_at: i64,
+    /// When `unknown` was last read. A failed check leaves it behind.
+    unknown_at: i64,
     /// Windows with the page open.
     watchers: HashSet<String>,
     rev: u64,
@@ -128,6 +130,7 @@ impl Service {
                 })
                 .collect(),
             unknown: seen.unknown.clone(),
+            unknown_at: seen.unknown_at,
             self_stop_proven: store.self_stop_proven,
             problem: seen.problem.clone(),
             local_url: store.local_port.filter(|_| on).map(local_url),
@@ -495,7 +498,10 @@ fn look_around(service: &Service, engine: &Engine<Real>) {
     seen.checked_at = unix_now();
     seen.problem = balance.err();
     match unknown {
-        Ok(unknown) => seen.unknown = unknown,
+        Ok(unknown) => {
+            seen.unknown = unknown;
+            seen.unknown_at = seen.checked_at;
+        }
         Err(why) => seen.problem = Some(why),
     }
 }
@@ -584,7 +590,21 @@ pub async fn runpod_state(app: AppHandle) -> Result<Snapshot, String> {
 
 #[tauri::command]
 pub async fn runpod_balance(app: AppHandle) -> Result<f64, String> {
-    blocking(app, |service| service.balance(false)).await
+    blocking(app, |service| {
+        // The supervisor lists the other pods. Agents work out from both how long the money lasts.
+        if unix_now() - guard(&service.seen).checked_at > 60 {
+            let asked = unix_now();
+            service.wake(true);
+            for _ in 0..40 {
+                if guard(&service.seen).checked_at >= asked {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        service.balance(false)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -951,8 +971,11 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             return Err(error);
         }
         *guard(&service.key) = Some(key);
-        guard(&service.seen).unknown.clear();
-        guard(&service.seen).balance = Some((balance, asked));
+        let mut seen = guard(&service.seen);
+        seen.unknown.clear();
+        seen.unknown_at = 0;
+        seen.balance = Some((balance, asked));
+        drop(seen);
         service.wake(true);
         Ok(())
     })
@@ -1027,6 +1050,7 @@ pub async fn runpod_forget_key(app: AppHandle) -> Result<(), String> {
         let mut seen = guard(&service.seen);
         seen.balance = None;
         seen.unknown.clear();
+        seen.unknown_at = 0;
         seen.problem = None;
         drop(seen);
         service.shared.change(|store| {
@@ -1388,7 +1412,8 @@ pub async fn runpod_endpoint(
         }
         Ok(Some(Endpoint {
             url: local_url(port),
-            key,
+            // Only the window that does the update needs it.
+            key: if taken { String::new() } else { key },
             model: pod::served_name(&run.quote.setup),
             context_tokens: run.quote.setup.context_tokens,
             mine: !taken,

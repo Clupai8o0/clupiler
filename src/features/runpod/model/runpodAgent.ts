@@ -147,17 +147,21 @@ function proposal(value: unknown): RunpodSetup {
   };
 }
 
-async function balance(deps: RunpodAgentDeps, snapshot: RunpodSnapshot, extraHour = 0) {
-  const balanceUsd = await deps.balance().catch(() => snapshot.balanceUsd ?? null);
+/** No old numbers: an agent plans its spending with these. Null means we can't tell now. */
+async function balance(deps: RunpodAgentDeps, extraHour = 0) {
+  // Reading the balance also refreshes the list of other pods in the snapshot.
+  const balanceUsd = await deps.balance().catch(() => null);
+  const snapshot = await deps.state();
   const ours = isOn(snapshot.run) ? runRate(snapshot.run) : 0;
   const others = snapshot.unknown.reduce((sum, pod) =>
     pod.status === "RUNNING" ? sum + pod.costHour : sum, 0);
   const hour = ours + others + extraHour;
-  return { balanceUsd, coversHours: balanceUsd !== null && hour > 0 ? balanceUsd / hour : null };
+  const known = balanceUsd !== null && snapshot.now - snapshot.unknownAt <= 120;
+  return { snapshot, money: { balanceUsd, coversHours: known && hour > 0 ? balanceUsd / hour : null } };
 }
 
 async function status(deps: RunpodAgentDeps) {
-  const snapshot = await deps.state();
+  const { snapshot, money } = await balance(deps);
   const run = snapshot.run;
   const quote = run?.quote ?? snapshot.quote;
   const progress = run && runProgress(run, snapshot.now);
@@ -166,7 +170,7 @@ async function status(deps: RunpodAgentDeps) {
   return {
     run: run?.id ?? null,
     runModelName: run ? runModelName(run) : null,
-    ...await balance(deps, snapshot),
+    ...money,
     progress: progress && {
       headline: progress.headline, percent: progress.percent, minutesLeft: progress.left,
     },
@@ -240,7 +244,7 @@ export async function handleRunpodAction(
   const card = await deps.quote(setup, gpuIndex, chat);
   return {
     card,
-    ...await balance(deps, await deps.state(), card.gpuHour + card.diskHour),
+    ...(await balance(deps, card.gpuHour + card.diskHour)).money,
     next: "The cost card is on the Runpod page. Only the user can click Start.",
   };
 }

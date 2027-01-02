@@ -80,7 +80,7 @@ const run: api.RunpodRun = {
 };
 const idle: api.RunpodSnapshot = {
   rev: 1, hasKey: true, balanceUsd: 50, quote: null, run: null, past: [], setups: [setup], volumes: [],
-  unknown: [], selfStopProven: false, problem: null, localUrl: null, now: 3000,
+  unknown: [], unknownAt: 3000, selfStopProven: false, problem: null, localUrl: null, now: 3000,
 };
 
 const offer = (id: string, memoryGb: number, priceHour: number, dataCenters = ["US"]): api.RunpodGpuOffer => ({

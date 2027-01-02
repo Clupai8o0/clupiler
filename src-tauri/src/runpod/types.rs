@@ -424,6 +424,7 @@ pub struct Snapshot {
     pub setups: Vec<Setup>,
     pub volumes: Vec<Volume>,
     pub unknown: Vec<UnknownPod>,
+    pub unknown_at: i64,
     /// A pod has shown that it can set its own stop time.
     pub self_stop_proven: bool,
     /// Runpod could not be reached or refused the key.

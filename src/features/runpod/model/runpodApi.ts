@@ -162,6 +162,8 @@ export type RunpodSnapshot = {
   setups: RunpodSetup[];
   volumes: RunpodVolume[];
   unknown: RunpodUnknownPod[];
+  /** When `unknown` was last read, 0 for never. */
+  unknownAt: number;
   selfStopProven: boolean;
   problem: string | null;
   localUrl: string | null;
