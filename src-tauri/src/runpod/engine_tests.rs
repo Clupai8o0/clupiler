@@ -55,6 +55,8 @@ struct Play {
     log_fails: bool,
     delay_log: bool,
     delayed_log: Option<Box<dyn FnOnce() + Send>>,
+    /// Runs right before a stopped run is put away.
+    on_forget: Option<Box<dyn FnOnce() + Send>>,
     healthy: bool,
     linked: bool,
     metrics: Option<String>,
@@ -387,7 +389,12 @@ impl World for Fake {
             Kind::Image => play.pictures.clone(),
         }
     }
-    fn forget_run(&self, _: &Run) {}
+    fn forget_run(&self, _: &Run) {
+        let then = self.play().on_forget.take();
+        if let Some(then) = then {
+            then();
+        }
+    }
 }
 
 #[path = "many_tests.rs"]
@@ -2989,6 +2996,74 @@ fn a_late_pod_counts_as_running_until_it_is_deleted() {
     assert_eq!(open(&stage.run()), 1);
     assert_eq!(stage.fake.play().running(), 1);
     assert_eq!(stage.run().phase, Phase::Ready);
+}
+
+#[test]
+fn a_run_is_not_over_while_a_pod_found_at_the_last_moment_is_on() {
+    let mut stage = Stage::ready();
+    let shared = stage.engine.shared.clone();
+    let mut late = stage.run().pods[0].clone();
+    late.id = Some("late".into());
+    late.late = true;
+    {
+        let mut play = stage.fake.play();
+        let (view, made) = (play.pods[0].view.clone(), play.now);
+        play.pods.push(FakePod {
+            view: PodView {
+                id: "late".into(),
+                ..view
+            },
+            made,
+            gpu: true,
+        });
+        play.on_forget = Some(Box::new(move || {
+            let found = |s: &mut Store| {
+                s.runs[0].pods.push(late);
+                Ok(())
+            };
+            shared.change(found).unwrap();
+        }));
+    }
+    want_stop(&stage);
+    while stage.fake.play().on_forget.is_some() {
+        stage.step();
+    }
+    assert_eq!(stage.run().phase, Phase::Stopping);
+    stage.until(Phase::Stopped);
+    assert_eq!(stage.fake.play().running(), 0);
+    let past = &stage.engine.shared.get().past[0];
+    assert!(past.pods.iter().all(|p| p.ended_at.is_some()));
+}
+
+#[test]
+fn a_pod_from_a_cancelled_place_holds_the_budget_until_it_is_gone() {
+    let mut stage = Stage::cards();
+    stage.budget(40.0);
+    stage.start("one", Some("one"), 50.0).unwrap();
+    let name = {
+        queue_up(&mut stage);
+        stage.run().queued_name.unwrap()
+    };
+    want_stop(&stage);
+    stage.until(Phase::Stopped);
+    let used = |stage: &Stage| stage.engine.shared.get().together().used_usd;
+    assert_eq!(used(&stage), 0.0);
+    deliver(&stage);
+    {
+        let mut play = stage.fake.play();
+        play.pods.last_mut().unwrap().view.name = name;
+        play.delete_fails = true;
+    }
+    stage.fake.pass(61);
+    stage.tick();
+    assert_eq!(used(&stage), 20.0);
+    stage.fake.play().delete_fails = false;
+    for _ in 0..2 {
+        stage.fake.pass(61);
+        stage.tick();
+    }
+    assert_eq!(stage.fake.play().running(), 0);
+    assert_eq!(used(&stage), 0.0);
 }
 
 #[test]

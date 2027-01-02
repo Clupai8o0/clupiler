@@ -21,6 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{Secrets, Store, ACCOUNT_KEY};
@@ -78,6 +79,8 @@ struct Service {
     bell: Condvar,
     /// Start, queue and key changes, one at a time.
     clicks: Mutex<()>,
+    /// Goes up with "Stop all", so a start still asking for prices then gives up.
+    stops: AtomicU64,
     /// Held while the app runs.
     _one: FileLock,
 }
@@ -468,6 +471,7 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         seen: Mutex::new(Seen::default()),
         bell: Condvar::new(),
         clicks: Mutex::new(()),
+        stops: AtomicU64::new(0),
         _one: one,
     }))
 }
@@ -1236,6 +1240,8 @@ fn start_card<'a>(
 }
 
 fn start(service: &Service, quote_id: &str, chat: Option<&str>) -> Result<StartAnswer, String> {
+    // Before the wait for another start.
+    let stops = service.stops.load(Ordering::SeqCst);
     let _one = guard(&service.clicks);
     let store = service.shared.get();
     let quote = start_card(&store, quote_id, chat, unix_now())?;
@@ -1282,7 +1288,7 @@ fn start(service: &Service, quote_id: &str, chat: Option<&str>) -> Result<StartA
             return Err("The storage with this model is gone from Runpod. Make a new card to download it again.".into());
         }
     }
-    reserve(service, quote, chat, &prices, balance)
+    reserve(service, quote, chat, &prices, balance, stops)
 }
 
 /// The caller serializes starts and key changes. Do not hold the store lock while
@@ -1293,6 +1299,7 @@ fn reserve(
     chat: Option<&str>,
     prices: &Prices,
     balance: f64,
+    stops: u64,
 ) -> Result<StartAnswer, String> {
     let mut trial = service.shared.get();
     let mut id = short_id();
@@ -1322,6 +1329,11 @@ fn reserve(
     }
     let mut replaced = None;
     let answer = service.shared.change(|current| {
+        if service.stops.load(Ordering::SeqCst) != stops {
+            return Err(
+                "Everything was turned off while this was starting. Start it again.".into(),
+            );
+        }
         replaced = current.runs.iter().find(|r| same_model(r, quote)).cloned();
         let answer = start_run(current, quote, chat, prices, balance, unix_now(), &id)?;
         if answer.started {
@@ -1528,6 +1540,7 @@ fn stop_all(service: &Service) -> Result<(), String> {
     // No network or per-pod fallible work here. Even on a full disk every
     // worker sees its request, and retries until its own stop is confirmed.
     service.shared.hold(|store| {
+        service.stops.fetch_add(1, Ordering::SeqCst);
         for run in &mut store.runs {
             run.stop_wanted.get_or_insert(StopReason::User);
         }
@@ -2187,6 +2200,7 @@ mod tests {
             seen: Mutex::default(),
             bell: Condvar::new(),
             clicks: Mutex::default(),
+            stops: AtomicU64::default(),
             dir,
         }
     }

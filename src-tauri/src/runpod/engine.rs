@@ -1170,9 +1170,16 @@ impl<W: World> Engine<W> {
         if status["selfStop"] == true {
             self.shared
                 .hold(|store| {
-                    if let Some(run) = self.run_id.as_deref().and_then(|id| store.live_mut(id)) {
-                        run.self_stop_proven = true;
+                    let live = self
+                        .run_id
+                        .as_deref()
+                        .is_some_and(|id| store.live(id).is_some());
+                    if live {
+                        // Proven for the account, so for every run on it.
                         store.self_stop_proven = true;
+                        for run in &mut store.runs {
+                            run.self_stop_proven = true;
+                        }
                     }
                     Ok(())
                 })
@@ -1550,6 +1557,10 @@ impl<W: World> Engine<W> {
         let now = self.world.now();
         self.shared
             .hold(|store| {
+                // It did come, so what it was allowed to spend is held until it is gone.
+                for loose in store.loose.iter_mut().filter(|l| l.name == name) {
+                    loose.nothing = ended.is_some();
+                }
                 let mut runs = store.runs.iter_mut().chain(&mut store.past);
                 let Some(run) = runs.find(|run| run.id == run_id) else {
                     return Ok(());
@@ -1908,6 +1919,11 @@ impl<W: World> Engine<W> {
                     .iter()
                     .position(|r| r.id == run.id)
                     .ok_or("The run is no longer there")?;
+                // The cleanup found another one in the meantime: not over yet.
+                let open = |p: &PodRecord| p.id.is_some() && p.ended_at.is_none();
+                if store.runs[at].pods.iter().any(open) {
+                    return Ok(());
+                }
                 let mut run = store.runs.remove(at);
                 run.spent_usd = rules::spent(&run.pods, now);
                 let phase = if run.stop_reason == Some(StopReason::Failed) {

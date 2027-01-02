@@ -309,7 +309,7 @@ fn endpoints_keys_ports_use_and_chat_notifications_belong_to_one_run() {
                 Ok(())
             })
             .unwrap();
-        let answer = reserve(&service, &q, None, &prices, 100.).unwrap();
+        let answer = reserve(&service, &q, None, &prices, 100., 0).unwrap();
         ids.push(answer.run_id.unwrap());
     }
     let (a, b, image) = (&ids[0], &ids[1], &ids[2]);
@@ -379,6 +379,31 @@ fn endpoints_keys_ports_use_and_chat_notifications_belong_to_one_run() {
     assert_eq!(entry(b, "second").unwrap().key, second.key);
     assert_eq!(guard(&service.seen).menu_owner[b], "second");
     assert_eq!(service.shared.get().runs[1..], old.runs[1..]);
+}
+
+#[test]
+fn stop_all_also_ends_a_start_that_is_still_asking_for_prices() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let q = card("a", 5.);
+    let prices = Stage::cards().fake.prices(&q).unwrap();
+    service
+        .shared
+        .change(|s| {
+            s.change_account(Some("me".into()));
+            s.put_quote(q.clone());
+            Ok(())
+        })
+        .unwrap();
+    stop_all(&service).unwrap();
+    let late = reserve(&service, &q, None, &prices, 100., 0);
+    assert!(late.unwrap_err().contains("turned off while"));
+    assert!(service.shared.get().runs.is_empty());
+    assert!(
+        reserve(&service, &q, None, &prices, 100., 1)
+            .unwrap()
+            .started
+    );
 }
 
 #[test]
@@ -575,7 +600,8 @@ fn a_relaunch_recovers_both_leases_and_bills_only_until_each_pod_went_off() {
     worker.step();
     let saved = store::read(&first.engine.shared.path).unwrap();
     let (a, b) = (&saved.runs[0], &saved.runs[1]);
-    assert!(!a.self_stop_proven && b.self_stop_proven);
+    // One pod proved it for the account.
+    assert!(a.self_stop_proven && b.self_stop_proven);
     assert_eq!(a.live.running, 0);
     assert_eq!(b.live.running, 1);
     assert!(a.last_active < b.last_active);
