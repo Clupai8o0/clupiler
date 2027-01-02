@@ -724,6 +724,27 @@ fn chat_ask(store: &mut Store, chat: &str, kind: AskKind, now: i64) -> String {
 }
 
 #[test]
+fn a_card_asked_for_while_its_chat_was_deleted_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = test_service(dir.path());
+    let ask = |chat: &str| {
+        crate::runpod::agent_ask(
+            &service,
+            chat,
+            AskKind::Key,
+            None,
+            None,
+            crate::runpod::unix_now,
+        )
+    };
+    ask("gone").unwrap();
+    service.forget_chat("gone").unwrap();
+    assert!(service.shared.get().asks.is_empty());
+    assert!(ask("gone").unwrap_err().contains("deleted"));
+    assert!(!ask("kept").unwrap().done);
+}
+
+#[test]
 fn a_deleted_chat_takes_its_cards_along_and_leaves_its_run_on() {
     let now = 1_000;
     let mut store = chat_store();

@@ -66,6 +66,9 @@ it("says what is wrong when Runpod can't be read, in the footer and without one"
   trouble({ error: text });
   await click("Runpod problem");
   expect(document.querySelector("[data-runpod-trouble]")?.textContent).toContain(text);
+  update({});
+  trouble({ error: text });
+  expect(document.querySelector("[data-runpod-trouble]")).toBeNull();
   act(() => root.render(host(true)));
   expect(container.querySelector("[data-runpod-pill]")?.textContent).toBe("Runpod problem");
   act(() => root.render(host(false)));

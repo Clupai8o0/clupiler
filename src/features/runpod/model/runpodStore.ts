@@ -15,6 +15,7 @@ const EMPTY: RunpodView = { snapshot: null, error: null, menuProblems: new Map()
 
 let view = EMPTY;
 let started = false;
+let again: ReturnType<typeof setTimeout> | undefined;
 type MenuTask = {
   runId: string;
   remove?: string;
@@ -132,6 +133,8 @@ export async function refreshRunpod(): Promise<void> {
     apply(await runpodState());
   } catch (cause) {
     set({ error: cause instanceof Error ? cause.message : String(cause) });
+    clearTimeout(again);
+    again = setTimeout(() => void refreshRunpod(), 60_000);
   }
 }
 

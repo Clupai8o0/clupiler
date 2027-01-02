@@ -28,6 +28,10 @@ export function RunpodChip({ variant = "footer", onOpenChat }: {
   const { snapshot } = view;
   const trouble = runpodTrouble(view);
   const [reading, setReading] = useState(false);
+  if (reading && !trouble) {
+    // It passed. The next one waits for a click again.
+    setReading(false);
+  }
   const { now, quote, spent } = useRunpodClock(snapshot, true, 15_000);
 
   const runs = snapshot?.runs ?? [];

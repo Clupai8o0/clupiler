@@ -66,6 +66,20 @@ it("tries again when it can't listen for updates", async () => {
   expect(store.runpodView().error).toBeNull();
 });
 
+it("asks again when only the reading failed", async () => {
+  mocks.changed.mockImplementation(async (apply) => void (publish = apply));
+  mocks.state.mockRejectedValueOnce(new Error("disk full"));
+  store = await import("./runpodStore");
+  store.startRunpod();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(store.runpodView().error).toBe("disk full");
+  mocks.state.mockResolvedValue(snapshot(1));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(store.runpodView().error).toBeNull();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(mocks.state).toHaveBeenCalledTimes(2);
+});
+
 it("retries each menu independently, including after a stop", async () => {
   mocks.sync.mockResolvedValueOnce({ problem: "no OpenCode" });
   await start(snapshot(1, "run1"));

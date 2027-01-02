@@ -81,11 +81,30 @@ struct Service {
     clicks: Mutex<()>,
     /// Goes up with "Stop all", so a start still asking for prices then gives up.
     stops: AtomicU64,
+    /// Chats deleted since the app opened. A price check can outlive its chat.
+    gone_chats: Mutex<HashSet<String>>,
     /// Held while the app runs.
     _one: FileLock,
 }
 
 impl Service {
+    fn forget_chat(&self, chat: &str) -> Result<(), String> {
+        // Marked first: a card saved before this is dropped below, a later one is refused.
+        guard(&self.gone_chats).insert(chat.into());
+        self.shared.change(|store| {
+            store.forget_chat(chat);
+            Ok(())
+        })
+    }
+
+    /// Ask this under the store lock, right before a card is saved.
+    fn check_chat_kept(&self, chat: &str) -> Result<(), String> {
+        if guard(&self.gone_chats).contains(chat) {
+            return Err("That chat was deleted.".into());
+        }
+        Ok(())
+    }
+
     fn saved_cloud(&self) -> Result<Runpod, String> {
         let key = self.secrets.get(ACCOUNT_KEY)?.ok_or(NO_KEY)?;
         Ok(Runpod::for_key(&key))
@@ -477,6 +496,7 @@ fn open(app: &AppHandle) -> Result<Arc<Service>, String> {
         bell: Condvar::new(),
         clicks: Mutex::new(()),
         stops: AtomicU64::new(0),
+        gone_chats: Mutex::default(),
         _one: one,
     }))
 }
@@ -542,11 +562,7 @@ pub(crate) fn chat_deleted(app: &AppHandle, chat: &str) {
     let Some(Ok(service)) = app.try_state::<RunpodHost>().map(|host| host.0.clone()) else {
         return;
     };
-    let result = service.shared.change(|store| {
-        store.forget_chat(chat);
-        Ok(())
-    });
-    if let Err(error) = result {
+    if let Err(error) = service.forget_chat(chat) {
         eprintln!("Runpod kept the cards of a deleted chat: {error}");
     }
     service.publish(app);
@@ -689,6 +705,9 @@ pub async fn runpod_quote(
             }
             if !store.has_key || store.account != account {
                 return Err("The Runpod account changed meanwhile. Ask for the card again.".into());
+            }
+            if let Some(chat) = &quote.chat {
+                service.check_chat_kept(chat)?;
             }
             store.put_quote(quote.clone());
             Ok(())
@@ -1591,9 +1610,10 @@ fn agent_ask(
     if !less && kind != AskKind::Key {
         service.saved_cloud()?;
     }
-    service
-        .shared
-        .change(|store| store.agent_ask(chat, kind, amount_usd, volume_id, now()))
+    service.shared.change(|store| {
+        service.check_chat_kept(chat)?;
+        store.agent_ask(chat, kind, amount_usd, volume_id, now())
+    })
 }
 
 #[tauri::command]
@@ -2237,6 +2257,7 @@ mod tests {
             bell: Condvar::new(),
             clicks: Mutex::default(),
             stops: AtomicU64::default(),
+            gone_chats: Mutex::default(),
             dir,
         }
     }
