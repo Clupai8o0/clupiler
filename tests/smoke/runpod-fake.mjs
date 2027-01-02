@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --serve    serve until killed or 20 minutes pass
 // node tests/smoke/runpod-fake.mjs <requests.json> <port> --detach   start that in the background
-// node tests/smoke/runpod-fake.mjs <requests.json> <port> --check    fail if the run left a problem, then stop the fake
+// node tests/smoke/runpod-fake.mjs <requests.json> <port> --check [deletes]    fail if the run left a problem, then stop the fake
+//   deletes: how many network volumes the run deleted with a click on Delete (none unless given)
 // Runpod API v2 is under /v2, Hugging Face under /hub, GPU model servers on ports + 1 through + 4.
 // The reply shapes follow docs.runpod.io (API v2).
 import { spawn } from "node:child_process";
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { reply } from "../fake-agent/model-server.mjs";
 
-const [, , logPath, portArg, modeArg = "--serve"] = process.argv;
+const [, , logPath, portArg, modeArg = "--serve", deletesArg = "0"] = process.argv;
 if (!logPath || !portArg) {
   throw new Error("Expected a request log path and a port");
 }
@@ -2362,8 +2363,9 @@ async function runCheck() {
     reasons.push("pods are still queued");
   }
   const deletedList = root?.deletedVolumes ?? [];
-  for (const volume of deletedList) {
-    reasons.push(`network volume deleted: ${volume.name ?? volume.id} (${volume.id})`);
+  if (deletedList.length !== Number(deletesArg)) {
+    const names = deletedList.map((volume) => `${volume.name ?? volume.id} (${volume.id})`);
+    reasons.push(`network volumes deleted: ${names.join(", ") || "none"}; expected ${deletesArg}`);
   }
   let keyLeaks = 0;
   for (const entry of seen) {

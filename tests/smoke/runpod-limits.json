@@ -80,7 +80,7 @@
     {"do": "snapshot", "name": "03-delete"},
     {"do": "click", "selector": "[data-runpod-yes]"},
     {"do": "waitFor", "text": "is deleted.", "timeout": 20000},
-    {"do": "node", "name": "fake-runpod-check", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--check"], "timeout": 30000},
+    {"do": "node", "name": "fake-runpod-check", "script": "tests/smoke/runpod-fake.mjs", "args": ["{{appData}}/runpod-requests.json", "43871", "--check", "1"], "timeout": 30000},
     {"do": "quit"}
   ]
 }
