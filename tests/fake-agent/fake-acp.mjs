@@ -687,7 +687,9 @@ const emit = createWire(async (frame) => {
   }
 
   if (flavor === "devin" && frame.method === "session/delete") {
-    sessions.delete(params.sessionId ?? params.session_id);
+    const id = params.sessionId ?? params.session_id;
+    sessions.get(id)?.active?.controller.abort();
+    sessions.delete(id);
     respond({});
     return;
   }
@@ -862,7 +864,7 @@ async function runPrompt(session, turn) {
       await streamChunks("Before crash.\n", 0.05, signal, sendChunk);
       fatal(new Error("scripted crash"));
       await waitForAbort(signal);
-    } else if (["hang", "deaf", "long"].includes(scenario.name)) {
+    } else if (["hang", "deaf", "long", "memory"].includes(scenario.name)) {
       await acpStream(scenario, signal, sendChunk);
     } else if (scenario.name === "say") {
       const secs = turn.explicitSecs ? scenario.secs : 0.03;

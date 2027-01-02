@@ -2,6 +2,7 @@ import type {
   HealthCheckStep,
   MeasureActionStep,
   PasteStep,
+  PressureStep,
   ScreenTarget,
   SmokeScript,
   SmokeStep,
@@ -18,6 +19,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "paste",
   "press",
   "lowPower",
+  "pressure",
   "windowHide",
   "windowShow",
   "file",
@@ -29,6 +31,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "select",
   "mark",
   "rss",
+  "processMemory",
   "quitCount",
   "measure",
   "lag",
@@ -56,6 +59,7 @@ const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "paste",
   "press",
   "lowPower",
+  "pressure",
   "windowHide",
   "windowShow",
   "write",
@@ -71,6 +75,7 @@ const FORBIDDEN_MEASURE_ACTIONS = new Set([
   "snapshot",
   "mark",
   "rss",
+  "processMemory",
   "quitCount",
   "waitFor",
   "expect",
@@ -221,6 +226,17 @@ function parseLowPowerStep(
   return { do: "lowPower", on: record.on };
 }
 
+function parsePressureStep(record: Record<string, unknown>, index: number): PressureStep {
+  const { memoryPercent, off } = record;
+  if (off === true && memoryPercent === undefined) {
+    return { do: "pressure", off };
+  }
+  if (off === undefined && typeof memoryPercent === "number" && memoryPercent >= 0 && memoryPercent <= 100) {
+    return { do: "pressure", memoryPercent };
+  }
+  return fail(index, "pressure needs memoryPercent from 0 to 100 or off: true");
+}
+
 function parseWriteStep(
   record: Record<string, unknown>,
   index: number,
@@ -322,6 +338,8 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
       return parseHealthCheck(record, index);
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "pressure":
+      return parsePressureStep(record, index);
     case "windowHide":
     case "windowShow":
       return { do: kind };
@@ -399,6 +417,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       return parseHealthCheck(record, index);
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "pressure":
+      return parsePressureStep(record, index);
     case "windowHide":
     case "windowShow":
       return { do: kind };
@@ -485,8 +505,9 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         name: requireString(record.name, "name", index),
       };
     case "rss":
+    case "processMemory":
       return {
-        do: "rss",
+        do: kind,
         name: requireString(record.name, "name", index),
       };
     case "quitCount": {

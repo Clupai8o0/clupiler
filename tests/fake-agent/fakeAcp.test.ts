@@ -416,6 +416,15 @@ describe("fake ACP CLI subcommands", () => {
 });
 
 describe("fake ACP stdio protocol", () => {
+  it.each<Flavor>(["agy", "added"])("plays the memory scenario (%s)", async (flavor) => {
+    const a = await launchAcp(flavor);
+    const { sessionId } = (await a.rpc("session/new", { cwd: a.cwd })).result;
+    const prompt = [{ type: "text", text: "[[fake:memory mb=1 secs=0]]" }];
+    expect((await a.rpc("session/prompt", { sessionId, prompt })).result.stopReason).toBe("end_turn");
+    expect(a.frames.map((f) => f.params?.update.content?.text).join("").trim())
+      .toBe("Holding 1 MB\nMemory released");
+  });
+
   it.each<Flavor>(["agy", "grok", "cursor", "added"])(
     "answers a plain first prompt in a fresh process with the set's default scenario (%s)",
     async (flavor) => {

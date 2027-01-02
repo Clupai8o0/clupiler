@@ -269,6 +269,36 @@ describe("fake opencode, server", () => {
     expect(Date.now() - began).toBeLessThan(1000);
   });
 
+  it("rejects invalid memory options before starting a turn", async () => {
+    const server = await serve();
+    const session = await newSession(server);
+    for (const options of ["mb=0", "mb=1 grow=4097", "mb=1 secs=-1", "mb=1 grow"]) {
+      const response = await prompt(server, session, `[[fake:memory ${options}]]`);
+      expect(response.status).toBe(400);
+      expect(await response.text()).toMatch(/mb|grow|secs/);
+    }
+  });
+
+  it("stops a memory hold when its session is deleted", async () => {
+    const server = await serve();
+    const session = await newSession(server);
+    const seen = await events(server);
+    await prompt(server, session, "[[fake:memory mb=1]]");
+    await until(() => text(seen).includes("Holding 1 MB"));
+    expect((await call(server, "DELETE", `/session/${session}`)).status).toBe(204);
+    await until(() => idles(seen) === 1, 1500);
+    expect(text(seen)).not.toContain("Memory released");
+  });
+
+  it("plays the memory scenario", async () => {
+    const server = await serve();
+    const session = await newSession(server);
+    const seen = await events(server);
+    await prompt(server, session, "[[fake:memory mb=1 secs=0]]");
+    await until(() => idles(seen) === 1);
+    expect(text(seen).trim()).toBe("Holding 1 MB\nMemory released");
+  });
+
   it("long: streams for the time asked, then completes", async () => {
     const server = await serve();
     const session = await newSession(server);

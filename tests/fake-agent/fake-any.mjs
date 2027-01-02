@@ -132,7 +132,7 @@ async function prompt(turn, blocks) {
   const scenario = scenarioFor(text);
   // Keep the original Echo replies for chats that never use scenarios.
   scripted ||= scenario.explicit;
-  if (["hang", "deaf", "long"].includes(scenario.name)) {
+  if (["hang", "deaf", "long", "memory"].includes(scenario.name)) {
     turn.deaf = scenario.name === "deaf";
     // A quit or forced stop during the very first turn must still be resumable.
     save();

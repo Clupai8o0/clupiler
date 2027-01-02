@@ -306,6 +306,9 @@ export async function runSmokeScript(
     } else if (outcome.rss) {
       tracker.rss(outcome.rss.name, outcome.rss.bytes);
       tracker.addStep({ i, do: step.do, ok: true, ms: outcome.ms });
+    } else if (outcome.processMemory) {
+      tracker.processMemory(outcome.processMemory.name, outcome.processMemory.chats);
+      tracker.addStep({ i, do: step.do, ok: true, ms: outcome.ms });
     } else if (outcome.snapshotPath) {
       tracker.addSnapshot(outcome.snapshotPath);
       tracker.addStep({ i, do: step.do, ok: true, ms: outcome.ms });

@@ -339,6 +339,7 @@ pub fn run() {
         .manage(learn_exercise::LearnRuns::default())
         .manage(window_transfer::WindowTransferState::new())
         .manage(chat_owner::ChatOwners::default())
+        .manage(resources::SmokeUsage::default())
         .manage(smoke)
         .on_page_load(|webview, _payload| {
             #[cfg(target_os = "macos")]
@@ -414,6 +415,8 @@ pub fn run() {
             ring_places::ring_places_set_enabled,
             ring_places::ring_places_open_settings,
             power::smoke_set_low_power_mode,
+            resources::smoke_set_resource_usage,
+            resources::smoke_process_memory,
             error_log::error_log_append,
             mobile_access::mobile_status,
             mobile_access::mobile_configure,

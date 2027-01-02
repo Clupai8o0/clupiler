@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createSmokeResult, serializeSmokeResult } from "./result";
 
 describe("smoke result", () => {
+  it("saves processMemory even when the sample name is __proto__", () => {
+    const tracker = createSmokeResult("labels", 1000);
+    const sample = { a: { pids: [11], appBytes: 1000, psBytes: 1024 } };
+    tracker.processMemory("__proto__", sample);
+    const saved = JSON.parse(serializeSmokeResult(tracker.result));
+    expect(saved.processMemory["__proto__"]).toEqual(sample);
+  });
+
   it("builds the contract shape", () => {
     const tracker = createSmokeResult("hello", 1000);
     tracker.mark("ready", 120);

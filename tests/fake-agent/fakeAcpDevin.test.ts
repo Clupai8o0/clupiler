@@ -238,6 +238,17 @@ describe("fake Devin over ACP", () => {
     expect(devin.answer(deaf)).toBeUndefined();
   });
 
+  it("stops a memory hold when its session is deleted", async () => {
+    const devin = await launch();
+    const { sessionId } = await devin.open();
+    const turn = devin.ask("session/prompt", prompt(sessionId, "[[fake:memory mb=1]]"));
+    await devin.wait(() => devin.text().includes("Holding 1 MB"));
+    await devin.rpc("session/delete", { sessionId });
+    const cancelled = await devin.wait(() => devin.answer(turn));
+    expect(cancelled.result.stopReason).toBe("cancelled");
+    expect(devin.text()).not.toContain("Memory released");
+  });
+
   it("answers a cancelled message that listens as cancelled", async () => {
     const devin = await launch();
     const { sessionId } = await devin.open();

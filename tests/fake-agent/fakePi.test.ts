@@ -209,6 +209,41 @@ describe.each(FLAVORS)("the fake $id", ({ id, flavor, name, resume }) => {
     expect(state.error).toMatch(/not found/i);
   });
 
+  it("does not start a memory hold over an active turn", async () => {
+    const agent = await launch();
+    await agent.rpc({ type: "get_state" });
+    agent.prompt("[[fake:long secs=30]]");
+    await agent.wait(() => agent.text().includes("Streaming step 1"));
+    const second = agent.prompt("[[fake:memory mb=1]]");
+    expect((await agent.wait(() => agent.answer(second))).success).toBe(false);
+    expect((await agent.rpc({ type: "abort" })).success).toBe(true);
+    await agent.wait(() => agent.ends().length === 1);
+    expect(agent.text()).not.toContain("Holding");
+  });
+
+  it("keeps a memory hold cancellable when a second prompt arrives", async () => {
+    const agent = await launch();
+    await agent.rpc({ type: "get_state" });
+    agent.prompt("[[fake:memory mb=1]]");
+    await agent.wait(() => agent.text().includes("Holding 1 MB"));
+    for (const text of ["second prompt", "[[fake:memory mb=0]]"]) {
+      const second = agent.prompt(text);
+      expect((await agent.wait(() => agent.answer(second))).success).toBe(false);
+    }
+    expect((await agent.rpc({ type: "abort" })).success).toBe(true);
+    await agent.wait(() => agent.ends().length === 1);
+    expect(agent.text()).not.toContain("Memory released");
+  });
+
+  it("plays the memory scenario", async () => {
+    const agent = await launch();
+    await agent.rpc({ type: "get_state" });
+    const turn = agent.prompt("[[fake:memory mb=1 secs=0]]");
+    await agent.wait(() => agent.answer(turn));
+    await agent.wait(() => agent.ends().length === 1);
+    expect(agent.text().trim()).toBe("Holding 1 MB\nMemory released");
+  });
+
   it("stops a hung turn on abort, and answers the next message", async () => {
     const agent = await launch();
     await agent.rpc({ type: "get_state" });

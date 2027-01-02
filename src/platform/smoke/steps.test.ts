@@ -38,6 +38,32 @@ function mockVisibleLayout() {
   } as DOMRect);
 }
 
+describe("smoke memory", () => {
+  it("sets only memory pressure and clears the override on off", async () => {
+    const ctx = stepCtx();
+    const totalMemoryBytes = 16 * 1024 ** 3;
+    for (const [memoryPercent, memoryPressure] of [[95, 4], [80, 2], [79, 1]]) {
+      expect(await runSmokeStep({ do: "pressure", memoryPercent }, ctx)).toEqual({ ok: true, ms: 0 });
+      expect(ctx.invoke).toHaveBeenLastCalledWith("smoke_set_resource_usage", {
+        usage: {
+          totalMemoryBytes, usedMemoryBytes: Math.round(totalMemoryBytes * memoryPercent / 100),
+          memoryPressure, cpuPercent: 0, swapUsedPercent: 0, idleSessionsCount: 0, idleSessionsBytes: 0,
+        },
+      });
+    }
+    expect(await runSmokeStep({ do: "pressure", off: true }, ctx)).toEqual({ ok: true, ms: 0 });
+    expect(ctx.invoke).toHaveBeenLastCalledWith("smoke_set_resource_usage", { usage: null });
+  });
+
+  it("fails a processMemory step on invalid totals", async () => {
+    const ctx = stepCtx();
+    ctx.invoke.mockResolvedValue({ a: { pids: [1], appBytes: 100, psBytes: null } });
+    expect(await runSmokeStep({ do: "processMemory", name: "busy" }, ctx)).toMatchObject({
+      ok: false, error: expect.stringMatching(/smoke_process_memory/),
+    });
+  });
+});
+
 describe("quitCount", () => {
   const step = { do: "quitCount", name: "running", equals: 2 } as const;
 

@@ -1,4 +1,4 @@
-import type { SmokeResult, StepRecord } from "./types";
+import type { ProcessMemory, SmokeResult, StepRecord } from "./types";
 
 export function createSmokeResult(
   name: string,
@@ -9,6 +9,7 @@ export function createSmokeResult(
   result: SmokeResult;
   mark: (label: string, ms: number) => void;
   rss: (label: string, bytes: number) => void;
+  processMemory: (label: string, chats: ProcessMemory) => void;
   addSnapshot: (fileName: string) => void;
   addStep: (step: StepRecord) => void;
   addTimings: (partial: Record<string, number>) => void;
@@ -16,6 +17,10 @@ export function createSmokeResult(
 } {
   const marks: Record<string, number> = { ...from?.marks };
   const rss: Record<string, number> = { ...from?.rss };
+  const processMemory: Record<string, ProcessMemory> = Object.assign(
+    Object.create(null),
+    from?.processMemory,
+  );
   const timings: Record<string, number> = { ...from?.timings };
   const snapshots: string[] = [...(from?.snapshots ?? [])];
   const steps: StepRecord[] = [...(from?.steps ?? [])];
@@ -25,6 +30,7 @@ export function createSmokeResult(
     launchedAtMs,
     marks,
     rss,
+    processMemory,
     timings,
     steps,
     snapshots,
@@ -37,6 +43,9 @@ export function createSmokeResult(
     },
     rss(label, bytes) {
       rss[label] = bytes;
+    },
+    processMemory(label, chats) {
+      processMemory[label] = chats;
     },
     addSnapshot(fileName) {
       snapshots.push(fileName);

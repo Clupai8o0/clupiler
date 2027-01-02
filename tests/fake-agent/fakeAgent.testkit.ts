@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +24,13 @@ type Frame = Record<string, any>;
 export type Provider = "claude" | "codex";
 const children: ChildProcessWithoutNullStreams[] = [];
 const directories: string[] = [];
+
+export function residentMb(child: ChildProcessWithoutNullStreams) {
+  const rss = execFileSync("/bin/ps", ["-o", "rss=", "-p", String(child.pid)], {
+    encoding: "utf8",
+  });
+  return Number(rss.trim()) / 1024;
+}
 
 afterEach(async () => {
   await Promise.all(

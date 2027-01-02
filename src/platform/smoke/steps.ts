@@ -16,7 +16,7 @@ import {
 } from "./poll";
 import { sampleActivity } from "./activity";
 import { runHostStep } from "./hostStep";
-import type { ScreenTarget, SmokeStep } from "./types";
+import type { ProcessMemory, ScreenTarget, SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
 const POLL_INTERVAL_MS = 50;
@@ -42,6 +42,7 @@ export type StepOutcome = {
   reload?: boolean;
   mark?: { name: string; ms: number };
   rss?: { name: string; bytes: number };
+  processMemory?: { name: string; chats: ProcessMemory };
   timings?: Record<string, number>;
 };
 
@@ -172,6 +173,32 @@ async function runLagStep(
 
   const max = stalls.length === 0 ? 0 : Math.max(...stalls);
   return { p95: percentile95(stalls), max };
+}
+
+function pressureUsage(percent: number) {
+  // Give smokes repeatable normal, warning and critical Mac pressure levels.
+  const totalMemoryBytes = 16 * 1024 ** 3;
+  return {
+    totalMemoryBytes,
+    usedMemoryBytes: Math.round(totalMemoryBytes * percent / 100),
+    memoryPressure: percent >= 90 ? 4 : percent >= 80 ? 2 : 1,
+    cpuPercent: 0,
+    swapUsedPercent: 0,
+    idleSessionsCount: 0,
+    idleSessionsBytes: 0,
+  };
+}
+
+function isProcessMemory(value: unknown): value is ProcessMemory {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).every((row) =>
+    Array.isArray(row?.pids) && row.pids.length > 0 &&
+    row.pids.every((pid: number) => Number.isSafeInteger(pid) && pid > 0) &&
+    Number.isSafeInteger(row.appBytes) && row.appBytes >= 0 &&
+    Number.isSafeInteger(row.psBytes) && row.psBytes >= 0,
+  );
 }
 
 export async function runSmokeStep(
@@ -326,6 +353,11 @@ export async function runSmokeStep(
         await ctx.invoke("smoke_set_low_power_mode", { on: step.on });
         return { ok: true, ms: ctx.now() - started };
       }
+      case "pressure": {
+        const usage = "off" in step ? null : pressureUsage(step.memoryPercent);
+        await ctx.invoke("smoke_set_resource_usage", { usage });
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "windowHide":
         await getCurrentWindow().hide();
         return { ok: true, ms: ctx.now() - started };
@@ -446,6 +478,17 @@ export async function runSmokeStep(
           ok: true,
           ms: ctx.now() - started,
           rss: { name: step.name, bytes },
+        };
+      }
+      case "processMemory": {
+        const chats = await ctx.invoke("smoke_process_memory");
+        if (!isProcessMemory(chats)) {
+          throw new Error("smoke_process_memory returned invalid totals");
+        }
+        return {
+          ok: true,
+          ms: ctx.now() - started,
+          processMemory: { name: step.name, chats },
         };
       }
       case "measure": {

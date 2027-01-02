@@ -2,6 +2,38 @@ import { describe, expect, it } from "vitest";
 import { parseSmokeScript } from "./validate";
 
 describe("parseSmokeScript", () => {
+  it("accepts pressure and clearing it as steps and measure actions", () => {
+    for (const action of [
+      { do: "pressure", memoryPercent: 0 },
+      { do: "pressure", memoryPercent: 95.5 },
+      { do: "pressure", memoryPercent: 100 },
+      { do: "pressure", off: true },
+    ]) {
+      const steps = [action, { do: "measure", name: "notice", text: "Memory", action }];
+      expect(parseSmokeScript({ name: "pressure", steps }).steps).toEqual(steps);
+    }
+  });
+
+  it("rejects missing, invalid and conflicting pressure settings", () => {
+    for (const options of [
+      {}, { off: false }, { off: "yes" }, { off: true, memoryPercent: 95 },
+      ...[-1, 101, NaN, Infinity, "95"].map((memoryPercent) => ({ memoryPercent })),
+    ]) {
+      const step = { do: "pressure", ...options };
+      expect(() => parseSmokeScript({ name: "bad", steps: [step] })).toThrow(/pressure needs/);
+    }
+  });
+
+  it("requires a named processMemory sample outside measure", () => {
+    const parse = (step: unknown) => parseSmokeScript({ name: "rss", steps: [step] });
+    const action = { do: "processMemory", name: "busy" };
+    expect(parse(action).steps).toEqual([action]);
+    expect(() => parse({ do: "processMemory" })).toThrow(/name must be/);
+    expect(() => parse({ ...action, name: "" })).toThrow(/name must be/);
+    expect(() => parse({ do: "measure", name: "bad", text: "x", action }))
+      .toThrow(/measure action cannot be processMemory/);
+  });
+
   it("accepts steps aimed at the second window, and the steps that open and close it", () => {
     const parse = (step: object) =>
       parseSmokeScript({ name: "two", steps: [step] }).steps[0];
