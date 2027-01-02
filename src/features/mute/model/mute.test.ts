@@ -139,3 +139,21 @@ it("a failed mute does not undo the same mute made in another window meanwhile",
   expect(isMuted("x")).toBe(true);
   expect(JSON.parse(localStorage.getItem("monocode.mutedChats") ?? "[]")).toEqual(["x"]);
 });
+
+it("puts the mute back when an unmute right after it fails", async () => {
+  let tick = 1_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => (tick += 10));
+  try {
+    let fail: (error: Error) => void = () => {};
+    const first = setMuted("a", true, async () => {});
+    const second = setMuted("a", false, () => new Promise<void>((_, reject) => {
+      fail = reject;
+    }));
+    await first;
+    fail(new Error("no"));
+    await expect(second).rejects.toThrow("no");
+    expect(isMuted("a")).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});

@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionSummary } from "../../sessions/data/sessionStore";
+import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { parseSmokeScript } from "../../../platform/smoke/validate";
-import { offerArchiveUndo, resetArchiveUndo, shownArchived } from "../model/archiveUndo";
+import { offerArchiveUndo, paintArchive, resetArchiveUndo, shownArchived } from "../model/archiveUndo";
 import { requestCloseState, setCloseState } from "../model/closeState";
 import { forgetCleanupRows } from "../model/cleanupRows";
 import { SidebarSettle } from "./SidebarSettle";
@@ -259,4 +259,87 @@ it("parses the settle undo smoke script", () => {
   const peeks = script.steps.filter((step) => step.do === "measure" && step.action.do === "hover");
   expect(peeks.map((step) => "name" in step && step.name)).toEqual(["peek-open", "peek-open-worker"]);
   expect(script.steps.some((step) => step.do === "snapshot" && "name" in step && String(step.name).includes("may-fail"))).toBe(false);
+});
+
+it("a second Undo press leaves a chat archived meanwhile as it is", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  const archive = vi.fn((_id: string, archived: boolean) =>
+    archived ? Promise.resolve(true) : new Promise<boolean>(() => {}));
+  await act(async () => {
+    root.render(createElement(SidebarSettle, {
+      sessions: [session("a"), session("b")],
+      busyIds: new Set<string>(),
+      onArchive: archive,
+    }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-settle='a']")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-archive-undo-button]")!.click();
+  });
+  // b is archived while a is still coming back.
+  await act(async () => {
+    paintArchive(["b"], true);
+    offerArchiveUndo([{ id: "b" }]);
+  });
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-archive-undo-button]")!.click();
+  });
+  expect(shownArchived("b", false)).toBe(true);
+});
+
+it("checks a chat again after reading its saved record", async () => {
+  setCloseState("w", 1, { kind: "safe", detail: "" });
+  const chat = { ...session("w"), worktreeCwd: "/wt/w" };
+  let read: (saved: unknown) => void = () => {};
+  vi.mocked(peekSession).mockImplementationOnce(() => new Promise((resolve) => {
+    read = resolve as (saved: unknown) => void;
+  }));
+  const archive = vi.fn(async () => true);
+  const props = { sessions: [chat], busyIds: new Set<string>(), onArchive: archive };
+  await act(async () => {
+    root.render(createElement(SidebarSettle, props));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-settle='w']")!.click();
+  });
+  // The person opens the chat while its record is being read.
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, activeSessionId: "w" }));
+  });
+  await act(async () => {
+    read({ worktreeCwd: "/wt/w" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(archive).not.toHaveBeenCalled();
+  expect(shownArchived("w", false)).toBe(false);
+});
+
+it("carries on with Settle all when the list moves to another project", async () => {
+  setCloseState("a", 1, { kind: "safe", detail: "" });
+  setCloseState("b", 1, { kind: "safe", detail: "" });
+  const waiting = new Map<string, (value: boolean) => void>();
+  const archive = vi.fn((id: string) => new Promise<boolean>((resolve) => {
+    waiting.set(id, resolve);
+  }));
+  const props = { busyIds: new Set<string>(), onArchive: archive };
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("a"), session("b")] }));
+  });
+  await open();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>("[data-settled-all]")!.click();
+  });
+  await act(async () => {
+    root.render(createElement(SidebarSettle, { ...props, sessions: [session("other")] }));
+  });
+  await act(async () => {
+    waiting.get("a")!(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(archive.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
 });

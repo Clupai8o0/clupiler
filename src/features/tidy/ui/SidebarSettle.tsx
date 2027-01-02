@@ -12,6 +12,7 @@ import {
 } from "../model/archiveRefusals";
 import {
   archiveUndoMessage,
+  archiveUndoRunning,
   archiveUndoRuns,
   archiveUndoSnapshot,
   archiveUndoVersion,
@@ -151,6 +152,16 @@ export function SidebarSettle({
     setReasons({});
     paintArchive(ids, true);
     const presses = archiveUndoRuns();
+    // The list can move to another project mid-batch. These chats still go.
+    const clicked = new Map(latest.current.sessions.map((session) => [session.id, session]));
+    const offeredNow = (id: string) => {
+      const rule = latest.current;
+      const chat = clicked.get(id);
+      const sessions = rule.sessions.some((session) => session.id === id) || !chat
+        ? rule.sessions
+        : [chat];
+      return settled(offered({ ...rule, sessions }, false)).find((entry) => entry.id === id);
+    };
     void (async () => {
       const result = await archiveSelected(ids, async (id) => {
         // Undo was pressed while this batch ran: stop, do not archive more.
@@ -158,12 +169,14 @@ export function SidebarSettle({
           noteArchiveRefusal(id, KEPT_UNDO);
           return false;
         }
-        const row = settled(offered(latest.current, false)).find((entry) => entry.id === id);
+        const row = offeredNow(id);
         // A closed tab can still have unmerged work. Its merge target is
         // only in the full record, not in the sidebar summary.
         const saved = row && hasFolder(row) ? await peekSession(id) : null;
         if (!row || (hasFolder(row) &&
-            (!saved || saved.worktreeCwd !== row.worktreeCwd || saved.worktreeRemoved))) {
+            (!saved || saved.worktreeCwd !== row.worktreeCwd || saved.worktreeRemoved)) ||
+            // It can be opened or start working during that read.
+            !offeredNow(id)) {
           noteArchiveRefusal(id, KEPT_CHANGED);
           return false;
         }
@@ -193,7 +206,8 @@ export function SidebarSettle({
 
   const undo = () => {
     const snap = archiveUndoSnapshot();
-    if (!snap) {
+    // A press during an Undo adds nothing: what joined since keeps its own.
+    if (!snap || archiveUndoRunning()) {
       return;
     }
     paintArchive(snap.rows.filter((row) => !row.disk).map((row) => row.id), false);

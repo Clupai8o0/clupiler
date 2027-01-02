@@ -18,6 +18,8 @@ let watching = false;
 let ids = new Set<string>();
 let changedAt: Record<string, number> = {};
 const pending = new Map<string, number>();
+/** The last change time this window wrote for each chat. */
+const mine = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 /** One listener for the whole window, however many rows ask. */
@@ -63,6 +65,7 @@ function apply(changes: readonly (readonly [string, boolean])[], now?: number): 
     else next.delete(id);
   }
   if (now !== undefined) {
+    for (const [id] of changes) mine.set(id, now);
     changedAt = Object.fromEntries([
       ...Object.entries(changedAt).filter(([id]) => fresh(id, now)),
       ...changes.map(([id]) => [id, now] as const),
@@ -101,6 +104,7 @@ export function subscribeMuted(listener: () => void): () => void {
 /** Marks the chat as just changed, without touching its flag. */
 function touch(sessionId: string): void {
   const now = Date.now();
+  mine.set(sessionId, now);
   changedAt = {
     ...Object.fromEntries(Object.entries(changedAt).filter(([id]) => fresh(id, now))),
     [sessionId]: now,
@@ -133,18 +137,18 @@ export async function setMuted(
 ): Promise<void> {
   const before = read().has(sessionId);
   pending.set(sessionId, (pending.get(sessionId) ?? 0) + 1);
-  const at = Date.now();
-  apply([[sessionId, muted]], at);
+  apply([[sessionId, muted]], Date.now());
   try {
     await write(sessionId, muted);
     // Counted from the save: a list read that began before it may still be on its way.
     touch(sessionId);
   } catch (error) {
-    // Put it back only while this is still the last change to the chat:
+    // Put it back only while this window made the last change to the chat:
     // another window may have set the same flag since, and saved it.
     if (stored) loaded = false;
     read();
-    if (pending.get(sessionId) === 1 && changedAt[sessionId] === at) {
+    const last = changedAt[sessionId];
+    if (pending.get(sessionId) === 1 && (last === undefined || last === mine.get(sessionId))) {
       apply([[sessionId, before]], Date.now());
     }
     throw error;
@@ -161,6 +165,7 @@ export function resetMute(): void {
   stored = true;
   ids = new Set();
   changedAt = {};
+  mine.clear();
   pending.clear();
   listeners.clear();
 }

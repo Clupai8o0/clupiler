@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ARCHIVE_UNDO_MS,
+  archiveUndoRunning,
   archiveUndoRuns,
   archiveUndoSnapshot,
   forgetArchiveUndo,
@@ -245,4 +246,35 @@ it("reads a chat's snooze from what the window last published", () => {
   expect(snoozedUntil("a")).toBe(99);
   expect(snoozedUntil("b")).toBeUndefined();
   publishSnoozes([{ sessionId: "z", dueAt: 1 } as never]);
+});
+
+it("still unarchives a chat whose folder removal was asked for in the same wait", async () => {
+  const restored = vi.fn();
+  const stop = onRestoreSnooze(restored);
+  const until = Date.now() + 60_000;
+  offerArchiveUndo([{ id: "a", snoozedUntil: until }]);
+  // Tidy's Disk tab offers the same chat as a folder only.
+  offerArchiveUndo([{ id: "a", disk: true }]);
+  expect(archiveUndoSnapshot()?.rows[0].disk).toBeFalsy();
+  // A chat that was archived before this wait stays archived: no snooze for it.
+  offerArchiveUndo([{ id: "old", disk: true, snoozedUntil: until }]);
+  await undoArchive(async () => true);
+  expect(restored.mock.calls).toEqual([["a", until]]);
+  stop();
+});
+
+it("keeps the Undo of a chat archived again while the first Undo runs", async () => {
+  offerArchiveUndo([{ id: "a" }, { id: "b" }]);
+  const run = undoArchive(async (row) => {
+    if (row.id === "a") {
+      // Unarchived, then archived again before b is back.
+      forgetArchiveUndo(["a"]);
+      offerArchiveUndo([{ id: "a", deferFolder: true }]);
+    }
+    return true;
+  });
+  expect(archiveUndoRunning()).toBe(true);
+  await run;
+  expect(archiveUndoRunning()).toBe(false);
+  expect(archiveUndoSnapshot()?.rows).toEqual([expect.objectContaining({ id: "a", deferFolder: true })]);
 });

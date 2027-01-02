@@ -129,7 +129,9 @@ function mergeRow(prev: ArchiveUndoRow | undefined, row: ArchiveUndoRow): Archiv
   if (keepFolder !== undefined) {
     next.keepFolder = keepFolder;
   }
-  const disk = row.disk !== undefined ? row.disk : prev?.disk;
+  // A chat archived in this wait is not a folder-only row, even when Tidy's
+  // Disk tab offers its folder too: Undo must still unarchive it.
+  const disk = prev && !prev.disk ? undefined : row.disk !== undefined ? row.disk : prev?.disk;
   if (disk !== undefined) {
     next.disk = disk;
   }
@@ -186,6 +188,11 @@ export function onArchiveUndoExpire(
   return () => {
     expireListeners.delete(listener);
   };
+}
+
+/** True while an Undo is restoring chats. */
+export function archiveUndoRunning(): boolean {
+  return undoRun !== null;
 }
 
 /** How many times Undo was pressed. A batch still archiving stops when it moves. */
@@ -246,13 +253,16 @@ export function undoArchive(restore?: Restore): Promise<ArchiveUndoRow[]> {
       }
       if (!ok) {
         failed.push({ ...row, deferFolder: false });
-      } else if (row.snoozedUntil !== undefined && row.snoozedUntil > Date.now()) {
+      } else if (!row.disk && row.snoozedUntil !== undefined && row.snoozedUntil > Date.now()) {
         restoreSnooze(row.id, row.snoozedUntil);
       }
     }
     const left = new Map(batch?.rows ?? []);
     for (const row of rows) {
-      left.delete(row.id);
+      // A chat archived again meanwhile has a new row, with its own Undo.
+      if (left.get(row.id) === row) {
+        left.delete(row.id);
+      }
     }
     for (const row of failed) {
       left.set(row.id, row);
