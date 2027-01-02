@@ -146,11 +146,12 @@ async function sync(
       }
       const api = await deps.open();
       try {
-        // Put back by hand while OpenCode was starting: theirs to keep.
-        if (readyRun === added && (await deps.saved())) {
+        const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
+        // While OpenCode was starting, someone put it back by hand, or took it
+        // out for good in another window: theirs to keep.
+        if (readyRun === added && (before || (await deps.saved()) || deps.added.get() !== added)) {
           return;
         }
-        const before = (await api.endpoints()).find(({ id }) => id === ENDPOINT_ID);
         if (before && !isOurs(before)) {
           return { problem: `OpenCode already has a provider called ${ENDPOINT_ID} that Clupiler didn't add. Rename or remove it first.` };
         }

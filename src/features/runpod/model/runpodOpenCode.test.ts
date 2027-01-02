@@ -93,6 +93,15 @@ describe("the rented model in OpenCode", () => {
     expect(await syncRunpodModel("run1", back.deps)).toBeUndefined();
     expect(back.log).toEqual(["close"]);
     expect(back.added()).toBe("run1");
+    // Removed by hand in another window meanwhile.
+    const removed = fixture("run1", []);
+    removed.api.endpoints.mockImplementationOnce(async () => {
+      removed.deps.added.set("off:run1");
+      return [];
+    });
+    expect(await syncRunpodModel("run1", removed.deps)).toBeUndefined();
+    expect(removed.log).toEqual(["close"]);
+    expect(removed.added()).toBe("off:run1");
   });
 
   it("gets a menu that missed it up to date, without touching the settings", async () => {
