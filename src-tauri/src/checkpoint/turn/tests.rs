@@ -18,6 +18,9 @@ mod undo_later_tests;
 #[path = "undo_safety_tests.rs"]
 mod undo_safety_tests;
 
+#[path = "apart_tests.rs"]
+mod apart_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
