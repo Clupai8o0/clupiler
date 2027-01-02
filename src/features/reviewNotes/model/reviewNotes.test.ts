@@ -84,6 +84,13 @@ describe("where a note points", () => {
     expect(noteLocation({ ...diffLine, path: "a`b.ts" })).toBe("``a`b.ts:42``");
     expect(noteLocation({ ...diffLine, path: "a``b.ts" })).toBe("```a``b.ts:42```");
     expect(noteLocation({ ...picture, path: "a`", point: null })).toBe("Picture `` a` ``");
+    // Markdown trims one space from each end of a span that has both.
+    expect(noteLocation({ ...page, path: " a b " })).toBe("Preview `  a b  `");
+  });
+
+  it("names a file whatever its path holds", () => {
+    const runs = "`a".repeat(150_000);
+    expect(noteLocation({ ...page, path: runs })).toBe("Preview `` " + runs + " ``");
   });
 });
 
@@ -180,6 +187,18 @@ describe("notes read back from disk", () => {
     expect(sanitizeReviewNotes({ notes: [] })).toEqual([]);
   });
 
+  it("drops a note whose place is too long to be a path, and trims an overlong quote", () => {
+    const long = "a/".repeat(3_000);
+    const quoted = { ...diffLine, quote: "q".repeat(MAX_NOTE_CHARS + 50) };
+    const kept = sanitizeReviewNotes([
+      { id: "a", where: { ...page, path: long }, body: "x", at: 1 },
+      { id: "b", where: { ...plan, title: long }, body: "x", at: 1 },
+      { id: "c", where: quoted, body: "x", at: 1 },
+    ]);
+    expect(kept.map((saved) => saved.id)).toEqual(["c"]);
+    expect(kept[0].where).toMatchObject({ quote: "q".repeat(MAX_NOTE_CHARS) });
+  });
+
   it("keeps at most the limit", () => {
     const many = Array.from({ length: MAX_NOTES + 5 }, (_, index) => note(`n${index}`, page, "x"));
     expect(sanitizeReviewNotes(many)).toHaveLength(MAX_NOTES);
@@ -187,6 +206,10 @@ describe("notes read back from disk", () => {
 });
 
 describe("the plan line for selected text", () => {
+  it("gives no line, rather than failing, for a plan nested too deep to walk", () => {
+    expect(planLineOf("> ".repeat(3_000) + "selected", "selected")).toBeNull();
+  });
+
   const markdown = ["# Ship the tray", "", "1. Build the **tray**", "2. Migrate the table", "", "Done when it sends."].join("\n");
 
   it("finds the source line where the selection starts", () => {

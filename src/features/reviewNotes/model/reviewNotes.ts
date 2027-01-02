@@ -13,6 +13,8 @@ export type ReviewNote = { id: string; where: ReviewNoteWhere; body: string; at:
 
 export const MAX_NOTES = 200;
 export const MAX_NOTE_CHARS = 8_000;
+// Longer than any real path or plan title; a saved place past it is damage.
+const MAX_PLACE_CHARS = 4_096;
 
 const lineBreak = /\r\n?|\n/;
 
@@ -64,9 +66,14 @@ export function removeNote(notes: readonly ReviewNote[], id: string): readonly R
 // any run of them does, with a space where the name starts or ends on one.
 function codePath(path: string): string {
   const name = path.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
-  const longest = Math.max(0, ...(name.match(/`+/g) ?? []).map((run) => run.length));
+  let longest = 0;
+  for (const run of name.matchAll(/`+/g)) {
+    longest = Math.max(longest, run[0].length);
+  }
   const fence = "`".repeat(longest + 1);
-  const pad = name.startsWith("`") || name.endsWith("`") ? " " : "";
+  // Markdown also trims one space from each end of a span that has both.
+  const spaced = name.startsWith(" ") && name.endsWith(" ") && name.trim() !== "";
+  const pad = name.startsWith("`") || name.endsWith("`") || spaced ? " " : "";
   return fence + pad + name + pad + fence;
 }
 
@@ -133,6 +140,10 @@ function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function isPlace(value: unknown): value is string {
+  return hasText(value) && value.length <= MAX_PLACE_CHARS;
+}
+
 function isCoordinate(value: unknown): value is number {
   return typeof value === "number" && value >= 0 && value <= 1;
 }
@@ -142,14 +153,15 @@ function readWhere(value: unknown): ReviewNoteWhere | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { kind, path, title, quote, side, point } = value;
+  const { kind, path, title, side, point } = value;
+  const quote = typeof value.quote === "string" ? value.quote.slice(0, MAX_NOTE_CHARS) : value.quote;
   const line = typeof value.line === "number" && Number.isInteger(value.line) && value.line > 0
     ? value.line
     : null;
-  if (kind === "plan" && hasText(title) && typeof quote === "string") {
+  if (kind === "plan" && isPlace(title) && typeof quote === "string") {
     return { kind, title, line, quote };
   }
-  if (!hasText(path)) {
+  if (!isPlace(path)) {
     return null;
   }
   if (kind === "diff" && typeof quote === "string") {
@@ -278,7 +290,12 @@ export function planLineOf(markdown: string, selected: string): number | null {
     }
   }
 
-  visit(plan);
+  try {
+    visit(plan);
+  } catch {
+    // A plan nested too deep to walk: the note is still made, without a line.
+    return null;
+  }
   const text = rows.map((row) => row.separator + compact(row.text));
   let offset = text.join("").indexOf(compact(first));
   if (offset < 0) {
