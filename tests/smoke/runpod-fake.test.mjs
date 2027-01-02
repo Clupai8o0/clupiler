@@ -549,6 +549,11 @@ test("vLLM authenticates, streams, counts use, idles, fails load and disconnects
   assert.equal((await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: chat, token: "bad" })).status, 401);
   const reply = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: chat, token: modelKey });
   assert.equal(reply.data.choices[0].message.content, "Hello from the rented GPU");
+  // OpenCode sends two system messages in a row, which Qwen's chat template refuses.
+  const twoRules = { ...chat, messages: [{ role: "system", content: "one" }, { role: "system", content: "two" }, ...chat.messages] };
+  const refused = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: twoRules, token: modelKey });
+  assert.equal(refused.status, 400);
+  assert.match(JSON.stringify(refused), /System message must be at the beginning/);
   const stream = await http(f.port + 1, "/v1/chat/completions", { method: "POST", body: { ...chat, stream: true }, token: modelKey });
   assert.match(stream.headers["content-type"], /text\/event-stream/);
   const chunks = stream.text.trim().split("\n\n").map((line) => line.slice(6));
