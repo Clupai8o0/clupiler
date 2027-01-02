@@ -50,6 +50,10 @@ export function hideFiles<T extends { id: string; path: string; label: string }>
   hide: HideKinds,
   keepId?: string,
 ): { shown: T[]; hidden: T[] } {
+  // A view of one file, like one picked from a turn's changes, would be empty.
+  if (files.length <= 1) {
+    return { shown: files, hidden: [] };
+  }
   const split = splitHidden(
     files.map((file) => ({ path: diffRelativePath(file), file })),
     hide,

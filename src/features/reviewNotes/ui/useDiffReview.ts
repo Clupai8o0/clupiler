@@ -46,7 +46,7 @@ export function useViewedTicks(chatId: string | undefined, files: readonly Unifi
     const now = chatId ? viewedFiles(chatId) : local;
     const tick = !isViewed(now, key, fingerprint);
     const next = capViewed(
-      tick ? markViewed(now, key, fingerprint) : unmarkViewed(now, key),
+      tick ? markViewed(now, key, fingerprint) : unmarkViewed(now, key, fingerprint),
       new Set(keys.values()),
     );
     if (!chatId) {

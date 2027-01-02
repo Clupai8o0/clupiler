@@ -12,9 +12,13 @@ type Entry = {
   controller: AbortController;
   asked: ReadonlySet<string>;
   state: GuideState | { status: "answered"; guide: ReadingGuide };
-  // The last ready state handed out, so an unchanged diff gets the same one.
-  seen?: { paths: string; state: GuideState };
+  // The ready states handed out, one per list of files, so each diff view of
+  // the chat gets the same one back while its own list is unchanged.
+  seen: Map<string, GuideState>;
 };
+
+const MAX_SEEN = 8;
+const MAX_GUIDES = 16;
 
 const IDLE: GuideState = { status: "idle" };
 const NO_LIST = "The agent did not send a reading order. Try again.";
@@ -38,19 +42,22 @@ export function guideState(key: string, paths: readonly string[]): GuideState {
     return entry.state;
   }
   const joined = paths.join("\n");
-  if (entry.seen?.paths !== joined) {
-    const { guide } = entry.state;
-    entry.seen = {
-      paths: joined,
-      state: {
-        status: "ready",
-        guide,
-        order: guideOrder(guide, paths),
-        added: paths.filter((path) => !entry.asked.has(path)).length,
-      },
-    };
+  const held = entry.seen.get(joined);
+  if (held) {
+    return held;
   }
-  return entry.seen.state;
+  const { guide } = entry.state;
+  const state: GuideState = {
+    status: "ready",
+    guide,
+    order: guideOrder(guide, paths),
+    added: paths.filter((path) => !entry.asked.has(path)).length,
+  };
+  if (entry.seen.size >= MAX_SEEN) {
+    entry.seen.delete(entry.seen.keys().next().value!);
+  }
+  entry.seen.set(joined, state);
+  return state;
 }
 
 export function startGuide(key: string, files: readonly GuideFile[], ask: GuideAsk): void {
@@ -58,8 +65,21 @@ export function startGuide(key: string, files: readonly GuideFile[], ask: GuideA
     return;
   }
   const paths = files.map((file) => file.path);
-  const entry: Entry = { controller: new AbortController(), asked: new Set(paths), state: { status: "writing" } };
+  const entry: Entry = {
+    controller: new AbortController(),
+    asked: new Set(paths),
+    state: { status: "writing" },
+    seen: new Map(),
+  };
+  // Newest last. Past the limit the oldest goes, and its run with it.
+  entries.delete(key);
   entries.set(key, entry);
+  for (const old of entries.keys()) {
+    if (entries.size <= MAX_GUIDES) {
+      break;
+    }
+    dropGuide(old);
+  }
   tell(key);
   const land = (state: Entry["state"]) => {
     // Dropped or asked again since: this answer is nobody's.
@@ -77,10 +97,10 @@ export function startGuide(key: string, files: readonly GuideFile[], ask: GuideA
   } catch (error) {
     answer = Promise.reject(error);
   }
-  answer.then((reply) => {
-    const guide = parseGuide(reply, paths);
-    land(guide ? { status: "answered", guide } : { status: "failed", error: NO_LIST });
-  }, failed);
+  // Reading the answer is its own step, so a fault in it is a failed guide too.
+  answer
+    .then((reply) => parseGuide(reply, paths))
+    .then((guide) => land(guide ? { status: "answered", guide } : { status: "failed", error: NO_LIST }), failed);
 }
 
 export function dropGuide(key: string): void {

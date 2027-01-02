@@ -34,6 +34,27 @@ describe("viewed ticks", () => {
     expect(isViewed(ticked, "src/a.ts", "f2")).toBe(false);
   });
 
+  it("keeps a path's ticks from two diffs side by side, and unticks one of them", () => {
+    const both = markViewed(markViewed({}, "a.ts", "commit-a"), "a.ts", "commit-b");
+    expect(isViewed(both, "a.ts", "commit-a")).toBe(true);
+    expect(isViewed(both, "a.ts", "commit-b")).toBe(true);
+
+    const one = unmarkViewed(both, "a.ts", "commit-b");
+    expect(isViewed(one, "a.ts", "commit-a")).toBe(true);
+    expect(isViewed(one, "a.ts", "commit-b")).toBe(false);
+    expect(unmarkViewed(one, "a.ts", "commit-b")).toBe(one);
+    expect(unmarkViewed(one, "a.ts", "commit-a")).toEqual({});
+  });
+
+  it("keeps the newest four ticks of a path", () => {
+    let viewed = {};
+    for (const mark of ["1", "2", "3", "4", "5"]) {
+      viewed = markViewed(viewed, "a.ts", mark);
+    }
+    expect(isViewed(viewed, "a.ts", "1")).toBe(false);
+    expect(["2", "3", "4", "5"].every((mark) => isViewed(viewed, "a.ts", mark))).toBe(true);
+  });
+
   it("unticks a file", () => {
     const ticked = markViewed(markViewed(empty, "src/a.ts", "f1"), "src/b.ts", "f2");
     expect(unmarkViewed(ticked, "src/a.ts")).toEqual({ "src/b.ts": "f2" });

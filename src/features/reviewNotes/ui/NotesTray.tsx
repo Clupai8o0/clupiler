@@ -91,7 +91,13 @@ export function NotesTray({
     if (!saveEdit()) {
       return;
     }
-    if (onSend(trayNotes(chatId))) {
+    const notes = trayNotes(chatId);
+    // The open edit emptied the last note: there is nothing left to send.
+    if (!notes.length) {
+      onClose("done");
+      return;
+    }
+    if (onSend(notes)) {
       onClose("done");
     } else {
       setProblem("Could not send right now. Your notes are still here.");
@@ -102,7 +108,12 @@ export function NotesTray({
     if (!saveEdit()) {
       return;
     }
-    if (onPutInBox(trayNotes(chatId))) {
+    const notes = trayNotes(chatId);
+    if (!notes.length) {
+      onClose("done");
+      return;
+    }
+    if (onPutInBox(notes)) {
       onClose("done");
     } else {
       setProblem("The notes are too long to fit in the message box.");

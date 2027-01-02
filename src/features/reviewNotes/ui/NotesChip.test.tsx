@@ -6,7 +6,7 @@ import { resetSavedChatState } from "../../sessions/data/chatStateStore";
 import { resetComposerDrafts } from "../../sessions/model/draftCache";
 import { addTrayNote, trayNotes } from "../model/noteTray";
 import { NotesChip } from "./NotesChip";
-import { resetHeldNotes } from "./useReviewNotes";
+import { resetHeldNotes } from "../model/heldNotes";
 
 let root: Root;
 let box: HTMLDivElement;
@@ -187,6 +187,18 @@ describe("NotesTray", () => {
     click(document.querySelector<HTMLElement>("[data-notes-send]")!);
     expect(tray()).toBeNull();
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when the open edit empties the last note", () => {
+    const id = add("only");
+    render();
+    open();
+    click(named("Edit note 1"));
+    fill(row(id).querySelector("textarea")!, "  ");
+    click(document.querySelector<HTMLElement>("[data-notes-send]")!);
+    expect(trayNotes("chat")).toEqual([]);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(tray()).toBeNull();
   });
 
   it("asks once in place before deleting all, and resets when focus moves away", () => {

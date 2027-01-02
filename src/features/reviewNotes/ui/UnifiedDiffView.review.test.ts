@@ -171,13 +171,24 @@ describe("reading guide", () => {
     expect(find("[data-reading-guide]")).toBeNull();
   });
 
+  it("stops a guide that is being written when the button is clicked again", async () => {
+    agent.run.mockReturnValue(new Promise<string>(() => {}));
+    await render(eight());
+    await click("[data-reading-guide]");
+    const { signal } = agent.run.mock.calls[0][0];
+    await click("[data-reading-guide]");
+    expect(signal.aborted).toBe(true);
+    expect(find("[data-reading-guide]")!.textContent).toBe("Reading guide");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
   it("asks only when clicked, says it is writing, then lists files that jump and unfold", async () => {
     let answer!: (reply: string) => void;
     agent.run.mockReturnValue(new Promise<string>((resolve) => (answer = resolve)));
     await render(eight());
     expect(agent.run).not.toHaveBeenCalled();
     await click("[data-reading-guide]");
-    expect(find("[data-reading-guide]")!.textContent).toBe("Writing…");
+    expect(find("[data-reading-guide]")!.textContent).toBe("Writing… Stop");
     const input = agent.run.mock.calls[0][0];
     expect(input).toMatchObject({ harness: "claude", cwd: "/repo", intent: "plan", ephemeral: true, timeoutMs: 120_000 });
     expect(input.signal).toBeInstanceOf(AbortSignal);

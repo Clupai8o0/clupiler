@@ -186,6 +186,22 @@ describe("notes and typed text in one row", () => {
     expect(getComposerDraft("s1")).toBe("theirs");
   });
 
+  it("keeps the saved notes of a chat closed here when text is written to it late", async () => {
+    rows.set("s1", { text: "theirs", attachmentsJson: "[]", review: saved(note("n1", 1)) });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+    addTrayNote("s1", page, "made while looking");
+    watched.delete("s1");
+    closed.add("s1");
+
+    // A message given back after the chat was closed lands in its box.
+    setComposerDraft("s1", `${getComposerDraft("s1")} and a returned message`);
+    await flushChatState();
+    closed.delete("s1");
+    expect(getComposerDraft("s1")).toBe("theirs and a returned message");
+    expect(bodies("s1")).toEqual(["made while looking", "n1"]);
+  });
+
   it("does not count a note as typing when a listener ticks a file in answer", () => {
     setComposerDraft("s1", "typed");
     const before = savedDraftRevision("s1");

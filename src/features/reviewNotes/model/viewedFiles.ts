@@ -11,23 +11,41 @@ export function diffFingerprint(text: string): string {
   return text.length.toString(36) + (hash >>> 0).toString(36).padStart(7, "0");
 }
 
+// One path can be ticked in more than one diff of a chat (two commits, or the
+// working tree and a commit): its ticks sit side by side, newest last.
+const MAX_MARKS = 4;
+
+function marksOf(viewed: ViewedFiles, path: string): string[] {
+  return Object.prototype.hasOwnProperty.call(viewed, path) ? viewed[path].split(" ").filter(Boolean) : [];
+}
+
 export function isViewed(viewed: ViewedFiles, path: string, fingerprint: string): boolean {
-  return Object.prototype.hasOwnProperty.call(viewed, path) && viewed[path] === fingerprint;
+  return marksOf(viewed, path).includes(fingerprint);
 }
 
 export function markViewed(viewed: ViewedFiles, path: string, fingerprint: string): ViewedFiles {
   if (isViewed(viewed, path, fingerprint)) {
     return viewed;
   }
-  return { ...viewed, [path]: fingerprint };
+  return { ...viewed, [path]: [...marksOf(viewed, path), fingerprint].slice(-MAX_MARKS).join(" ") };
 }
 
-export function unmarkViewed(viewed: ViewedFiles, path: string): ViewedFiles {
+/** Takes one diff's tick off the path, or every tick when none is named. */
+export function unmarkViewed(viewed: ViewedFiles, path: string, fingerprint?: string): ViewedFiles {
   if (!Object.prototype.hasOwnProperty.call(viewed, path)) {
     return viewed;
   }
+  const marks = marksOf(viewed, path);
+  const kept = fingerprint === undefined ? [] : marks.filter((mark) => mark !== fingerprint);
+  if (kept.length && kept.length === marks.length) {
+    return viewed;
+  }
   const next = { ...viewed };
-  delete next[path];
+  if (kept.length) {
+    next[path] = kept.join(" ");
+  } else {
+    delete next[path];
+  }
   return next;
 }
 

@@ -188,7 +188,8 @@ import { isCommandText, textInBox, withNotes } from "../../reviewNotes/model/not
 import { notesSent, trayNotes } from "../../reviewNotes/model/noteTray";
 import type { ReviewNote } from "../../reviewNotes/model/reviewNotes";
 import { NotesChip } from "../../reviewNotes/ui/NotesChip";
-import { notesHeld, useReviewNotes } from "../../reviewNotes/ui/useReviewNotes";
+import { notesHeld } from "../../reviewNotes/model/heldNotes";
+import { useReviewNotes } from "../../reviewNotes/ui/useReviewNotes";
 import { draftTextFits, savedDraftRevision } from "../data/chatStateStore";
 import { usePromptRecall } from "../hooks/usePromptRecall";
 import {
@@ -1553,7 +1554,8 @@ export function Composer({
   /** The tray's own send: the same path as a typed message, the box left alone. */
   const sendNotes = (notes: readonly ReviewNote[]) => {
     if (disabled || worktreeRemoved || !notesChat) return false;
-    const message = withNotes("", notes, false);
+    // An attached inbox item goes with any accepted send, so it goes with this one.
+    const message = withNotes(composeInboxMessage(inboxCard, ""), notes, false);
     const accepted = onSubmit(message.text, [], { intent: planActive ? "plan" : "default" });
     if (accepted === false) return false;
     notesSent(notesChat, message.ids);

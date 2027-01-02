@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTrayNote, trayNotes } from "../../reviewNotes/model/noteTray";
 import { formatReviewNotes } from "../../reviewNotes/model/reviewNotes";
-import { resetHeldNotes } from "../../reviewNotes/ui/useReviewNotes";
+import { resetHeldNotes } from "../../reviewNotes/model/heldNotes";
 import { resetSavedChatState } from "../data/chatStateStore";
 import { resetComposerDrafts } from "../model/draftCache";
 import { Composer } from "./Composer";
@@ -201,6 +201,19 @@ describe("Composer review notes", () => {
     expect(onSubmit).toHaveBeenCalledWith(expected, [], { intent: "default" });
     expect(field.value).toBe("half typed");
     expect(trayNotes("chat")).toHaveLength(0);
+  });
+
+  it("Send notes takes an attached inbox item with it", async () => {
+    const inboxCard = {
+      provider: "github", kind: "issue", identifier: "#7", title: "Fix it",
+      url: "https://example.test/7", source: "repo", labels: [], prompt: "Work on issue 7",
+    } as NonNullable<Props["inboxCard"]>;
+    await render({ inboxCard });
+    add("shorter");
+    const expected = `Work on issue 7\n\n${block()}`;
+    await click(box.querySelector("[data-notes-chip] button")!);
+    await click(document.querySelector("[data-notes-send]")!);
+    expect(onSubmit).toHaveBeenCalledWith(expected, [], { intent: "default" });
   });
 
   it("Send notes keeps them when refused", async () => {

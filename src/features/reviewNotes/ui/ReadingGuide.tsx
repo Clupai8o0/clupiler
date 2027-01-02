@@ -95,12 +95,12 @@ export function ReadingGuideButton({ guide }: { guide: Guide }) {
     <button
       type="button"
       data-reading-guide=""
-      disabled={writing}
-      onClick={guide.ask}
-      className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-content/55 hover:bg-content/5 hover:text-content disabled:cursor-default"
+      title={writing ? "Stop writing the reading guide" : undefined}
+      onClick={writing ? guide.close : guide.ask}
+      className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-content/55 hover:bg-content/5 hover:text-content"
     >
       {writing ? <Loader className="size-3 animate-spin" strokeWidth={1.75} /> : null}
-      {writing ? "Writing…" : "Reading guide"}
+      {writing ? "Writing… Stop" : "Reading guide"}
     </button>
   );
 }

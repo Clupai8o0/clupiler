@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Undo2, X } from "../../../shared/ui/icons";
 import { NotesTray } from "./NotesTray";
 import type { ReviewNote } from "../model/reviewNotes";
-import { setNotesHeld, useReviewNotes } from "./useReviewNotes";
+import { setNotesHeld } from "../model/heldNotes";
+import { useReviewNotes } from "./useReviewNotes";
 
 type Props = {
   chatId: string;

@@ -286,8 +286,12 @@ export const FilePane = memo(FilePaneComponent, (previous, next) => {
   }
 
   for (const file of next.pane.files) {
-    // Plans and agent tabs both read a live session object from this pane.
-    const sessionId = file.plan?.sessionId ?? file.agent?.sessionId;
+    // Plans, agent tabs and a chat's changes all read a live session object
+    // from this pane.
+    const sessionId =
+      file.plan?.sessionId ??
+      file.agent?.sessionId ??
+      file.sessionChanges?.sessionId;
     if (!sessionId) continue;
     const before = previous.sessions.find(
       (session) => session.id === sessionId,

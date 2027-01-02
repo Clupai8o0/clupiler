@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MessageSquarePlus, X } from "../../../shared/ui/icons";
 import { Popover, type PopoverAnchor } from "../../../shared/ui/Popover";
 import { MOD } from "../../../platform/tauri/platform";
+import { MAX_NOTE_CHARS } from "../model/reviewNotes";
 
 type Props = {
   anchor: PopoverAnchor;
@@ -17,6 +18,8 @@ type Props = {
   submitLabel?: string;
   /** False when it was not taken: the text stays and the box says so. */
   onSubmit: (text: string) => boolean;
+  /** The longest text the main action takes. Notes are cut short past theirs. */
+  limit?: number;
   /** A second thing to do with the text, beside the main one. */
   secondary?: { label: string; run: (text: string) => void };
   onDismiss: () => void;
@@ -32,12 +35,13 @@ export function NoteBox({
   cancelLabel = "Cancel note",
   placeholder = "Leave a note…",
   submitLabel = "Add note",
+  limit = MAX_NOTE_CHARS,
   onSubmit,
   secondary,
   onDismiss,
 }: Props) {
   const [text, setText] = useState("");
-  const [full, setFull] = useState(false);
+  const [problem, setProblem] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const [before] = useState(() => document.activeElement);
 
@@ -56,10 +60,13 @@ export function NoteBox({
     if (!text.trim()) {
       return;
     }
-    if (onSubmit(text)) {
+    const over = text.replace(/\r\n?/g, "\n").trim().length - limit;
+    if (over > 0) {
+      setProblem(`This is ${over.toLocaleString("en-US")} ${over === 1 ? "character" : "characters"} too long`);
+    } else if (onSubmit(text)) {
       close();
     } else {
-      setFull(true);
+      setProblem("The notes tray is full");
     }
   };
 
@@ -103,7 +110,10 @@ export function NoteBox({
           rows={3}
           aria-label="Note"
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value);
+            setProblem("");
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
@@ -113,9 +123,9 @@ export function NoteBox({
           placeholder={placeholder}
           className="max-h-40 min-h-18 w-full resize-y rounded-lg border border-content/10 bg-background-base/70 px-2.5 py-2 text-[13px] leading-5 text-content outline-none placeholder:text-content/35 focus:border-content/20"
         />
-        {full ? (
+        {problem ? (
           <p role="alert" className="mt-1.5 px-0.5 text-[11px] text-content/70">
-            The notes tray is full
+            {problem}
           </p>
         ) : null}
         <div className="mt-2 flex items-center justify-between gap-3">

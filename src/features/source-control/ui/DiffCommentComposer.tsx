@@ -39,6 +39,7 @@ export function DiffCommentComposer({
       cancelLabel="Cancel comment"
       placeholder="Leave a comment…"
       submitLabel={chatId ? "Add note" : "Add to chat"}
+      limit={chatId ? undefined : Infinity}
       onSubmit={(comment) =>
         chatId ? !!addTrayNote(chatId, diffNoteWhere(path, target.line), comment) : addToChat(comment)
       }

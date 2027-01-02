@@ -13,7 +13,7 @@ import {
   type ReviewNoteWhere,
 } from "./reviewNotes";
 import { NO_REVIEW, parseReview, serializeReview, type SavedReview } from "./savedReview";
-import { isViewed, sanitizeViewed, type ViewedFiles } from "./viewedFiles";
+import { sanitizeViewed, type ViewedFiles } from "./viewedFiles";
 
 // The chat's saved row holds the tray as text. Reading it again for every
 // render would hand out new lists each time, so the last read is kept per chat.
@@ -112,7 +112,7 @@ export function setViewedFiles(chatId: string, viewed: ViewedFiles): boolean {
   const next = sanitizeViewed(viewed);
   const entries = Object.entries(next);
   if (entries.length === Object.keys(tray.viewed).length &&
-      entries.every(([path, mark]) => isViewed(tray.viewed, path, mark))) {
+      entries.every(([path, marks]) => tray.viewed[path] === marks)) {
     return true;
   }
   return write(chatId, { ...tray, viewed: next });

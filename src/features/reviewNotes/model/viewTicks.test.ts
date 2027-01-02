@@ -53,6 +53,12 @@ describe("paths and keys", () => {
     expect(shown.map((entry) => entry.id)).toEqual(["a.ts", "a.test.ts"]);
     expect(hidden.map((entry) => entry.id)).toEqual(["package-lock.json"]);
   });
+
+  it("never hides the only file of a view", () => {
+    const only = [file("a.test.ts")];
+    const all = { tests: true, generated: true };
+    expect(hideFiles(only, all)).toEqual({ shown: only, hidden: [] });
+  });
 });
 
 describe("how many ticks a chat keeps", () => {

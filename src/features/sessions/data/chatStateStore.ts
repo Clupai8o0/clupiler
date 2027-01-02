@@ -797,7 +797,8 @@ function notesOver(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraft
   if (!saved || !nothingTyped(typed) || nothingTyped(saved)) return typed;
   const held = shownOver.get(typed);
   if (held?.saved === saved) return held.shown;
-  const shown = withReview(saved, typed.review);
+  // The saved notes too: a late write of this text must not drop them.
+  const shown = withReview(saved, mergeReviews(typed.review, saved.review, draftTextFits));
   shownOver.set(typed, { saved, shown });
   return shown;
 }

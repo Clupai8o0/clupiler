@@ -17,6 +17,7 @@ import type { Attachment } from "./session";
 import type { McpTag } from "./mcpPicker";
 import { appendDraftLine } from "./quoteDraft";
 import { hideKeys } from "../../../shared/lib/pastedKeys";
+import { notesHeld, setNotesHeld } from "../../reviewNotes/model/heldNotes";
 
 /** Only a task that inserted a line can remove it. Identical picks share it. */
 export class ComposerDraft {
@@ -164,10 +165,13 @@ export function moveComposerDraft(from: string, to: string): void {
   const source = draftToMove(from);
   const moved = source !== undefined &&
     (source.text !== "" || source.stash !== undefined || source.attachments.length > 0);
+  // Read before the move: the hold on a chat ends once its notes have left it.
+  const held = notesHeld(from);
   drafts.delete(from);
   mcpTags.delete(from);
   stashedMcpTags.delete(from);
   moveDraft(from, to);
+  if (held) setNotesHeld(to, true);
   if (moved) {
     // The line owners travel with the text they belong to.
     drafts.delete(to);
