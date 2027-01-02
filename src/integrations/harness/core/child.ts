@@ -136,6 +136,7 @@ const sseBuffer = new Map<string, string[]>();
 const ownedChildren = new Set<string>();
 const ownedSse = new Set<string>();
 const livePid = new Map<string, number>();
+const refusedKills = new Map<string, number>();
 // Killed, exit not seen yet: a Stop that follows the kill still has to wait.
 // Each pid keeps the time of its kill; one whose exit never arrives is dropped
 // after DYING_MS, long after the kill's own SIGKILL.
@@ -149,6 +150,7 @@ const pendingExit = new Map<string, ExitPayload[]>();
 function finishChildExit({ sessionId, code, treeExited }: ExitPayload): void
 {
   livePid.delete(sessionId);
+  refusedKills.delete(sessionId);
   // A stopped retry must not wait for a process already known to be gone.
   if (treeExited) {
     ownedChildren.delete(sessionId);
@@ -309,6 +311,7 @@ function teardownBridge() {
   ownedChildren.clear();
   ownedSse.clear();
   livePid.clear();
+  refusedKills.clear();
   dyingPid.clear();
   spawning.clear();
   pendingExit.clear();
@@ -494,6 +497,7 @@ async function startChild(
   }
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
+  refusedKills.delete(sessionId);
   const exits = pendingExit.get(sessionId);
   pendingExit.delete(sessionId);
   const exited = exits?.find((event) => event.pid === pid);
@@ -516,6 +520,11 @@ export function sessionIdForPid(pid: number): string | undefined
 export function pidForSession(sessionId: string): number | undefined
 {
   return livePid.get(sessionId);
+}
+
+/** The Mac lists processes from every window. Only this one can stop its agents. */
+export function liveAgentKeys(): string[] {
+  return [...livePid.keys()].filter((key) => !isAppHelperChild(key));
 }
 
 export function writeChild(sessionId: string, line: string): Promise<void> {
@@ -569,6 +578,7 @@ export async function stopAndWaitForSessionExit(
 ): Promise<void> {
   const prefix = `${sessionId}#`;
   const mine = (key: string) => key === sessionId || key.startsWith(prefix);
+  const retry = [...refusedKills].filter(([key]) => mine(key));
   const tag = (key: string, pid: number) => `${pid} ${key}`;
   const waiting = new Set<string>();
   for (const [key, pid] of livePid) {
@@ -611,8 +621,17 @@ export async function stopAndWaitForSessionExit(
       10_000,
     );
   });
+  const stopChildren = async () => {
+    await stop();
+    // An adapter can forget its numbered child even when the kill failed.
+    for (const [key, pid] of retry) {
+      if (livePid.get(key) === pid && !spawning.has(key)) {
+        await killChild(key);
+      }
+    }
+  };
   try {
-    await Promise.all([stop(), exited]);
+    await Promise.all([stopChildren(), exited]);
   } finally {
     clearTimeout(timer);
     exitWaiters.delete(notify);
@@ -620,12 +639,13 @@ export async function stopAndWaitForSessionExit(
   if (unconfirmed) throw new Error("Child exit was not confirmed");
 }
 
-export function killChild(sessionId: string): Promise<void> {
+export async function killChild(sessionId: string): Promise<void> {
+  refusedKills.delete(sessionId);
   const cancelled = gate.cancel(sessionId);
   const pid = livePid.get(sessionId);
   if (cancelled && pid == null && !spawning.has(sessionId)) {
     detachChildListeners(sessionId);
-    return Promise.resolve();
+    return;
   }
   if (pid != null) {
     const dying = dyingPid.get(sessionId) ?? new Map<number, number>();
@@ -635,7 +655,22 @@ export function killChild(sessionId: string): Promise<void> {
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);
   unwatchChild(sessionId);
-  return invoke("harness_kill", { sessionId });
+  try {
+    await invoke<void>("harness_kill", { sessionId });
+  } catch (error) {
+    // A refused kill still needs a retry, unless the child exited or was replaced.
+    const dying = dyingPid.get(sessionId);
+    if (pid != null && dying?.delete(pid)) {
+      if (!dying.size) {
+        dyingPid.delete(sessionId);
+      }
+      if (!spawning.has(sessionId) && !livePid.has(sessionId)) {
+        livePid.set(sessionId, pid);
+        refusedKills.set(sessionId, pid);
+      }
+    }
+    throw error;
+  }
 }
 
 function cancelWaitingStarts(): void
@@ -657,6 +692,7 @@ export function killAllChildren(): Promise<void> {
   ownedChildren.clear();
   ownedSse.clear();
   livePid.clear();
+  refusedKills.clear();
   dyingPid.clear();
   spawning.clear();
   pendingExit.clear();

@@ -738,6 +738,18 @@ describe("sanitizeSessionForPersist", () => {
     expect(loaded.codeRewind).toBeUndefined();
   });
 
+  it("restores a memory stop for the next send, with only valid byte counts", () => {
+    const session = newSession("claude", "/tmp/project");
+    const note = { kind: "memory" as const, memoryBytes: 900, capBytes: 800 };
+    session.pendingRewindNotes = [note];
+    const saved = sanitizeSessionForPersist(session);
+    const load = (notes: unknown) => recordToSession({
+      ...saved, createdAt: 1, updatedAt: 1, worktreeMeta: { pendingRewindNotes: notes },
+    } as never).pendingRewindNotes;
+    expect(load(saved.worktreeMeta?.pendingRewindNotes)).toEqual([note]);
+    expect(load([{ ...note, memoryBytes: "x" }, { ...note, capBytes: -1 }])).toBeUndefined();
+  });
+
   it("drops malformed pending notes and ignores extra stored fields", () => {
     const base = sanitizeSessionForPersist(newSession("codex", "/tmp/project"));
     const load = (pendingRewindNotes: unknown) =>

@@ -1,0 +1,47 @@
+{
+  "name": "breaker",
+  "timeoutMs": 120000,
+  "project": { "git": true, "files": { "example.txt": "hello\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.powerMode": "never",
+      "monocode.smoke.breakerCapBytes": "157286400"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "textarea.composer-field" },
+    { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:memory mb=300 grow=10 secs=180]]" },
+    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Holding 300 MB", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[data-session-select][aria-current=\"true\"]" },
+    { "do": "press", "selector": "[data-session-select][aria-current=\"true\"]", "key": "F2" },
+    { "do": "waitFor", "selector": "[data-session-list] input:not([placeholder])" },
+    { "do": "type", "selector": "[data-session-list] input:not([placeholder])", "text": "Memory test" },
+    { "do": "press", "selector": "[data-session-list] input:not([placeholder])", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "Memory test" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "in": "[data-title-tab-active]", "text": "New session" },
+    { "do": "waitFor", "selector": "textarea.composer-field" },
+    { "do": "type", "selector": "textarea.composer-field", "text": "[[fake:long secs=60]]" },
+    { "do": "press", "selector": "textarea.composer-field", "key": "Enter" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "waitFor", "in": "[data-breaker-chat]", "text": "Stopped \"Memory test\": it was using", "timeout": 60000 },
+    { "do": "expect", "in": "[data-breaker-chat]", "text": "over the 150 MB limit." },
+    { "do": "expect", "selector": "[data-title-tab-active] [data-harness-status=\"busy\"]" },
+    { "do": "expect", "selector": "[data-title-tab]:not([data-title-tab-active]) [aria-label=\"Asleep. The next message wakes it.\"]" },
+    { "do": "snapshot", "name": "01-only-memory-chat-stopped" },
+    { "do": "click", "text": "Open chat" },
+    { "do": "expect", "selector": "[data-title-tab-active] [aria-label=\"Asleep. The next message wakes it.\"]", "timeout": 20000 },
+    { "do": "expect", "in": "[data-transcript-content]", "text": "Clupiler stopped this chat: it was using" },
+    { "do": "expect", "in": "[data-transcript-content]", "text": "over the 150 MB limit. Send a message to wake it." },
+    { "do": "snapshot", "name": "02-note" },
+    { "do": "click", "selector": "[data-title-tab]:not([data-title-tab-active])" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "Long stream completed", "timeout": 65000 },
+    { "do": "snapshot", "name": "03-other-chat-finished" },
+    { "do": "quit" }
+  ]
+}

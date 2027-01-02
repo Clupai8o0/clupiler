@@ -196,7 +196,8 @@ import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
 import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt, type RunpodChatRequest } from "../features/runpod/model/setupChat";
 import { usePrivateProject } from "../features/projects/hooks/usePrivateProject";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
-import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
+import { MachineHealthNotices } from "../features/machineHealth/ui/MachineHealthNotices";
+import { holdForBreaker, pendingBreakerTrip } from "../features/machineHealth/model/breakerLoop";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
 import { AccountHealthNotice } from "../features/accountHealth/ui/AccountHealthNotice";
 import { HealthSignInProvider } from "../features/accountHealth/ui/HealthActions";
@@ -1654,8 +1655,9 @@ function Workspace({
       return next;
     });
   }, []);
-  const [inboxAskPortal, setInboxAskPortal] =
-    useState<InboxSessionPortal | null>(null);
+  const [inboxPanel, setInboxAskPortal] = useState<InboxSessionPortal | null>(null);
+  const [memoryAsk, setMemoryAsk] = useState<InboxSessionPortal | null>(null);
+  const inboxAskPortal = memoryAsk ?? inboxPanel;
   const openingInboxSessions = useRef(new Map<string, Promise<string>>());
   const [notesViewOpen, setNotesViewOpen] = useState(false);
   const [automationsViewOpen, setAutomationsViewOpen] = useState(false);
@@ -2120,7 +2122,7 @@ function Workspace({
       !playViewOpen &&
       !settingsOpen &&
       !monoViewId,
-    standaloneSessionId: inboxViewOpen
+    standaloneSessionId: inboxViewOpen || memoryAsk
       ? inboxAskPortal?.sessionId
       : !searchViewOpen &&
           !notesViewOpen &&
@@ -3007,7 +3009,7 @@ function Workspace({
     return !!focused && ids.has(focused.id);
   }, [activeTab, currentProjectDock, runningTerminals]);
 
-  const activeSessionId = inboxViewOpen
+  const activeSessionId = inboxViewOpen || memoryAsk
     ? inboxAskPortal?.sessionId
     : shownMonoSessionId && monoShownSessionFocused
       ? shownMonoSessionId
@@ -8653,12 +8655,6 @@ function Workspace({
   // Set below, beside the code that releases a moved chat's runtime.
   const leaveOutgoingRuntime = useRef<(session: Session) => Session>((session) => session);
 
-  const takeRewindNoteRef = useRef<
-    (
-      sessionId: string,
-      text: string,
-    ) => { text: string; notes: PendingRewindNote[] }
-  >((_sessionId, text) => ({ text, notes: [] }));
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -8877,6 +8873,8 @@ function Workspace({
           return false;
         // A queue the window kept comes along and follows this message.
         const runtime = adoptWindowQueue(current, runtimeHooks, false);
+        // This runtime may have been created while the old agent was stopping.
+        holdForBreaker(runtime, pendingBreakerTrip(sessionId));
         const id = options?.appRequestId ?? crypto.randomUUID();
         const message: QueuedMessage = {
           id, text, attachments, noteCard, handoffCard, intent, habitTurn,
@@ -9057,12 +9055,13 @@ options?.monoBubble;
             () => projectLocationSyncs.current.delete(key),
           );
         }
+        const beforeSync = turnGen.current.get(sessionId);
         return submitAfterProjectSync({
           cwd: current.cwd,
           sync,
           applyLocationChange: applyProjectLocationChange,
           submit: async () => {
-            const accepted = await submitAfterProjectSyncRef.current(
+            const accepted = beforeSync === turnGen.current.get(sessionId) && await submitAfterProjectSyncRef.current(
               sessionId,
               text,
               attachments,
@@ -9776,29 +9775,27 @@ options?.monoBubble;
         // A send that fails may never reach the agent: its rewind and undo
         // notes go out again with the next message.
         let sentRewindNotes: PendingRewindNote[] = [];
-        const takeRewindNote = (_sessionId: string, text: string) => {
-          const taken = takeRewindNoteRef.current(sessionId, text);
-          sentRewindNotes = taken.notes;
-          return taken.text;
-        };
         const keepRewindNotesOfFailedSend = () => {
           const sent = sentRewindNotes;
           sentRewindNotes = [];
-          if (!sent.length) return;
-          setSessions((prev) =>
-            prev.map((entry) =>
-              entry.id === sessionId
-                ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
-                : entry,
-            ),
-          );
+          if (sent.length) {
+            setSessions((prev) => prev.map((entry) => entry.id === sessionId
+              ? { ...entry, pendingRewindNotes: keepRewindNotes(entry, sent) }
+              : entry));
+          }
         };
         try {
           const prepared = await prepareAttachments(attachments);
+          if (turnGen.current.get(sessionId) !== gen) {
+            return;
+          }
+          // A native command owns its arguments. Keep notes for a chat prompt.
+          const source = rawCommand ? undefined : sessionState.session(sessionId);
+          const withPendingNotes = (text: string) => source ? takeRewindNotes(source, text) : text;
           const prompt =
             intent === "build" && approvedPlan
-              ? takeRewindNote(sessionId, buildPlanPrompt(approvedPlan.text))
-              : await preparePrompt(takeRewindNote(sessionId, harnessText), {
+              ? withPendingNotes(buildPlanPrompt(approvedPlan.text))
+              : await preparePrompt(withPendingNotes(harnessText), {
                   harness: current.harness,
                   sessionId,
                   cwd: workCwd,
@@ -9807,6 +9804,7 @@ options?.monoBubble;
             ? options?.orchestrationRetry?.response
               ? orchestrationRepairPrompt({
                   ...proposalDraft,
+                  request: prompt,
                   error: options.orchestrationRetry.error,
                   response: options.orchestrationRetry.response,
                 })
@@ -9906,6 +9904,7 @@ options?.monoBubble;
               habitAppCli,
               text,
               attachments: turnAttachments,
+              onHeldBack: keepRewindNotesOfFailedSend,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
               // A runtime turn ends on the provider's own end-of-turn frame,
               // never on the interrupt reply: the runtime kills a child that
@@ -10106,7 +10105,23 @@ options?.monoBubble;
           if (mono && !rawCommand) sendText = monoTurn(sendText, appContext);
           else if (appContext.length)
             sendText += `\n\n${appContext.join("\n\n")}`;
+          if (turnGen.current.get(sessionId) !== gen) {
+            recoverEditedResend();
+            return;
+          }
+          // Stop during prompt preparation leaves the notes for the next turn.
+          if (source?.codeRewind || source?.pendingRewindNotes) {
+            sentRewindNotes = pendingRewindNotes(source);
+            setSessions((prev) => prev.map((entry) => entry.id === sessionId &&
+              entry.pendingRewindNotes === source.pendingRewindNotes && (!entry.codeRewind || entry.codeRewind === source.codeRewind)
+              ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
+              : entry));
+          }
           await sendTurn(sendText);
+          if (turnGen.current.get(sessionId) !== gen) {
+            recoverEditedResend();
+            return;
+          }
           if (tellHtmlRules && !providerFailureSeen) {
             markHtmlPreviewRulesSent(
               sessionId,
@@ -10220,7 +10235,9 @@ options?.monoBubble;
             });
           }
           if (turnGen.current.get(sessionId) !== gen) return;
-          if (providerFailureSeen) keepRewindNotesOfFailedSend();
+          if (providerFailureSeen || isProviderFailureText(controlText)) {
+            keepRewindNotesOfFailedSend();
+          }
           flushHarnessEvents();
           controlOutcome = {
             status:
@@ -10400,24 +10417,6 @@ options?.monoBubble;
   submitAfterProjectSyncRef.current = submitSession;
 
   // Slot 3: code rewind and merge back. Dismissing the bar keeps the notes.
-  takeRewindNoteRef.current = (sessionId: string, text: string) => {
-    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
-    if (!session?.codeRewind && !session?.pendingRewindNotes) {
-      return { text, notes: [] };
-    }
-    setSessions((prev) =>
-      prev.map((entry) =>
-        entry.id === sessionId
-          ? { ...entry, codeRewind: undefined, pendingRewindNotes: undefined }
-          : entry,
-      ),
-    );
-    return {
-      text: takeRewindNotes(session, text),
-      notes: pendingRewindNotes(session),
-    };
-  };
-
   const onRewindCode = useCallback(
     async (sessionId: string, blockId: string): Promise<void> => {
       const session = sessionsRef.current.find((entry) => entry.id === sessionId);
@@ -16952,7 +16951,7 @@ options?.monoBubble;
                       .filter((session) => session.inboxAsk)
                       .map((session) => {
                         const visible =
-                          inboxViewOpen &&
+                          (inboxViewOpen || !!memoryAsk) &&
                           inboxAskPortal?.sessionId === session.id;
                         return (
                           <SessionSurface
@@ -17252,10 +17251,10 @@ options?.monoBubble;
             }
             onHeightChange={setNewLayoutNoticeHeight}
           />
-          <ResourcePressureNotice
-            sessions={sessionsRef}
-            onStopAgent={(id) => onStop(id, true)}
-            onStopSession={onStop}
+          <MachineHealthNotices
+            store={sessionState} sleep={sleep}
+            onStop={onStop} onOpenChat={onOpenApprovalSession}
+            onOpenSettings={openSettings} onShowAsk={setMemoryAsk}
             onPressureChange={transcriptPool.setResourcePressure}
             chipHost={pressureChipHost}
             insetChip={insetLayout}

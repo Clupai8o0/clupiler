@@ -596,6 +596,12 @@ export type PendingRewindNote = {
   reason?: string;
   /** Its send failed, so the agent may or may not have read it. */
   maybeHeard?: true;
+} | {
+  // A memory stop uses the same next-send queue and failed-send retry.
+  kind: "memory";
+  memoryBytes: number;
+  capBytes: number;
+  maybeHeard?: true;
 };
 
 export type Session = {
