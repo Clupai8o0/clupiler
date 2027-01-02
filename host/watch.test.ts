@@ -412,6 +412,50 @@ describe("sessions.watch", () => {
         await vi.waitFor(() => expect(t.cards()).toBe(2));
       });
 
+      it("keeps planning after a later message that never reached the agent", async () => {
+        const t = await idle("plan");
+        const send = t.s.provider.send;
+        t.s.provider.send = async () => { throw new Error("Could not start"); };
+        t.s.engine.command({ type: "send", commandId: "lost", sessionId: t.id, text: "Now build" });
+        await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
+        t.s.provider.send = send;
+        await t.restart();
+        expect(t.s.store.session(t.id).continueOnStart).toEqual({ intent: "plan", wake: { held: false } });
+      });
+
+      it("leaves a turn the owner stopped, though an outside model's report is still open and a draft was saved", async () => {
+        const t = await idle();
+        t.s.engine.command({ type: "send", commandId: "more", sessionId: t.id, text: "More" });
+        await vi.waitFor(() => expect(t.s.turn().text).toContain("More"));
+        t.s.engine.reportRun(t.id, { action: "start", id: "run", route: "codex" });
+        t.s.engine.command({ type: "cancel", commandId: "stop", sessionId: t.id, runId: t.s.store.session(t.id).runId! });
+        await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
+        t.edit({ blocks: [...t.blocks(), { id: "draft", role: "user", text: "Maybe", draft: true }] });
+        expect(t.s.engine.hasBackgroundWork(t.id)).toBe(true);
+        (await t.restart()).continueCutOff();
+        expect(t.prompts()).toEqual(["Work", "More"]);
+      });
+
+      it("keeps the mark when the job asks something while the host stops, and closes past a chat it cannot save", async () => {
+        const t = await idle();
+        const other = t.s.create("busy");
+        t.s.engine.command({ type: "send", commandId: "busy-send", sessionId: other, text: "Busy" });
+        await vi.waitFor(() => expect(t.s.turn().text).toContain("Busy"));
+        const closing = t.s.engine.close();
+        t.watcher().turnStarted("follow-up", 9);
+        await closing;
+        expect(t.s.store.session(t.id).continueOnStart).toEqual({ wake: { held: false } });
+        const broken = await idle();
+        const save = broken.s.store.save.bind(broken.s.store);
+        vi.spyOn(broken.s.store, "save").mockImplementation((value, event) => {
+          if (value.session.id === broken.id) throw new Error("disk full");
+          return save(value, event);
+        });
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        await expect(broken.s.engine.close()).resolves.toBeUndefined();
+        vi.restoreAllMocks();
+      });
+
       it("keeps those rules when the continued turn is cut off too", async () => {
         const t = await idle("plan", { ...waiting, queueStatus: "paused", queueStopped: true });
         const next = await t.restart();
