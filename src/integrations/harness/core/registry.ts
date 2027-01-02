@@ -86,6 +86,8 @@ export type HarnessAdapter = {
    * provider, or the app has not sent it yet.
    */
   cancelTurn(sessionId: string, options?: { heldBack?: boolean }): Promise<void>;
+  /** The app starts a new message: a Stop kept for one it never sent is dropped. */
+  forgetEarlyStop?(sessionId: string): void;
   respondApproval(
     sessionId: string,
     requestId: number,
@@ -594,6 +596,12 @@ export async function cancelHarnessTurn(
   } finally {
     park();
   }
+}
+
+/** The app drops a message it was still preparing when Stop came. An agent that keeps
+ * that Stop for the message would stop the next one with it. */
+export function forgetHarnessEarlyStop(harness: HarnessId, sessionId: string): void {
+  getHarness(harness)?.forgetEarlyStop?.(sessionId);
 }
 
 export function watchHarnessSession(harness: HarnessId, sessionId: string, watcher: ProviderSessionWatcher): () => void {

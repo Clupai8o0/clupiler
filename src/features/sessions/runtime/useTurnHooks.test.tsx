@@ -77,6 +77,21 @@ describe("useTurnHooks", () => {
     expect(app.submitSession.mock.calls[0][3]).toMatchObject({ appTarget, appRequestId: request.id });
   });
 
+  it("drops a Stop left for a message the app never sent before it starts the next one", async () => {
+    const app = mount();
+    const order: string[] = [];
+    const forget = vi.spyOn(harness, "forgetHarnessEarlyStop").mockImplementation(() => {
+      order.push("forget");
+    });
+    app.submitSession.mockImplementation(() => {
+      order.push("submit");
+      return false;
+    });
+    await app.hooks.startTurn(app.session.id, request, sink);
+    expect(forget).toHaveBeenCalledWith("codex", app.session.id);
+    expect(order).toEqual(["forget", "submit"]);
+  });
+
   it("shares the actual acceptance while a phone submission waits for its project", async () => {
     const app = mount();
     const id = app.session.id;

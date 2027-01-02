@@ -449,6 +449,12 @@ export async function cancelClaudeTurn(
   });
 }
 
+/** The app starts a new message. A Stop kept for one the app dropped by itself would
+ * stop this one. A message already on its way here still meets its Stop. */
+export function forgetClaudeEarlyStop(sessionId: string): void {
+  if (!turnTails.has(sessionId)) cancelledThreads.delete(sessionId);
+}
+
 export async function stopClaudeSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live && turnTails.has(sessionId)) {
