@@ -108,21 +108,28 @@ Agent actions (all refuse unknown fields, all refused in client projects):
 
 ## Part 3: pictures
 
-- `Setup.kind`: `text` (default) or `image`. An image setup has a `model` from the app's own list, no vLLM flags, one GPU,
-  16 GB or more. First in the list: Z-Image-Turbo. The list names the exact files and the workflow.
-- Files: `Comfy-Org/Z-Image-Turbo` at `83316fc90a3b1b653e935a0d175e260736de25b84df5` (Apache 2.0, ungated), only
-  `split_files/diffusion_models/z_image_turbo_bf16.safetensors`, `split_files/text_encoders/qwen_3_4b.safetensors`,
-  `split_files/vae/ae.safetensors`: 20.7 GB. The downloader gets a fixed file list (`CL_FILES`).
+- `Setup.kind`: `text` (default) or `image`. An image setup names a model from the app's own list, one GPU with 16 GB or more, no
+  flags, `contextTokens` 0. First in the list: Z-Image-Turbo. The list (`pictures.rs`) fixes version, files and workflow.
+- Files: `Comfy-Org/Z-Image-Turbo` at `6fc90a3b1b653e935a0d175e260736de25b84df5` (Apache 2.0, ungated), only these three, 20.7 GB:
+  `split_files/diffusion_models/z_image_turbo_bf16.safetensors` (12309866400 bytes),
+  `split_files/text_encoders/qwen_3_4b.safetensors` (8044982048), `split_files/vae/ae.safetensors` (335304388).
+  The downloader gets the list as `CL_FILES` (JSON) and checks the sizes as for any model.
 - Image: `runpod/comfyui:4.3.0-rc.362-comfyuiv0.49.0-cuda13.0@sha256:99f447bbc7e093075b301c6a37f13140306d6edf349ebad5b58ad7f61ec86703`,
-  Runpod's own signed one (4.8 GB). We replace its start command: no Jupyter, file browser, manager or custom nodes.
-  `/usr/bin/python3.12 /opt/comfyui-baked/main.py --listen 127.0.0.1 --port 8000 --disable-all-custom-nodes --disable-api-nodes --base-directory ...`
-  behind the same restricted SSH tunnel.
-- Workflow (ComfyUI's own template): UNETLoader, CLIPLoader `lumina2`, VAELoader, ModelSamplingAuraFlow shift 3,
-  CLIPTextEncode, ConditioningZeroOut, EmptySD3LatentImage, KSampler 8 steps, cfg 1, `res_multistep`, `simple`, VAEDecode, SaveImage.
-- In use = something in `/queue`, or a new entry in `/history`. Healthy = `/system_stats` answers.
-- `runpod.image` `{run, prompt, width, height, seed, count, folder, name}` waits up to 30 s (the CLI gives up at 40 s), saves PNGs
-  inside the chat's own project folder and answers with the paths; else `{job}` for `runpod.image.result`.
-- The page shows "Open ComfyUI" (the local address in the browser) and says pictures made there go away with the pod.
+  Runpod's own signed one (4.8 GB). Our script replaces its start command: no Jupyter, file browser, manager or custom nodes.
+  `/usr/bin/python3.12 /opt/comfyui-baked/main.py --listen 127.0.0.1 --port 8000 --base-directory /clupiler/comfy
+  --extra-model-paths-config /clupiler/models.yaml --disable-all-custom-nodes --disable-api-nodes`, same restricted SSH tunnel.
+  `models.yaml` points `diffusion_models`, `text_encoders` and `vae` at `$CL_DIR/split_files`.
+- Workflow (ComfyUI's own template): UNETLoader (default dtype), CLIPLoader `lumina2`, VAELoader, ModelSamplingAuraFlow shift 3,
+  CLIPTextEncode, ConditioningZeroOut as the negative, EmptySD3LatentImage, KSampler 8 steps, cfg 1, `res_multistep`, `simple`,
+  denoise 1, VAEDecode, SaveImage.
+- Healthy = `/system_stats` answers. In use = something in `/queue`, or another newest entry in `/history`.
+- A ready setup on the page: "Z-Image-Turbo (pictures)", temporary, 1 h, off after 10 min without use, $1.50, on an RTX 4090 or near.
+- **Agents:** `runpod.image {run?, prompt, width?, height?, count?, seed?, folder?, name?}` (1024x1024, one picture, folder `pictures`).
+  Waits up to 25 s, then answers `{job, state}`; `runpod.image.result {job}` waits again. Done = `{files: [path]}`, PNG, inside the
+  chat's own folder, never over an existing file. Rust checks the folder and talks to ComfyUI; the agent never gets the address.
+  No picture GPU on: the answer says so and how to start one (`runpod.start {"setupId": ...}`), which the budget may cover.
+- **Sam:** "Open ComfyUI" opens the local address in the browser. Pictures made there go away with the pod: the page says so.
+  An image run never goes into the OpenCode model menu.
 
 ## Part 4: several at once
 
