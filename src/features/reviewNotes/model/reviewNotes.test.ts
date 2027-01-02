@@ -80,7 +80,10 @@ describe("where a note points", () => {
   });
 
   it("keeps a backtick in a path from closing the code span", () => {
-    expect(noteLocation({ ...diffLine, path: "a`b.ts" })).toBe("`a\\`b.ts:42`");
+    // A backslash does not escape a backtick in a code span; a longer fence does.
+    expect(noteLocation({ ...diffLine, path: "a`b.ts" })).toBe("``a`b.ts:42``");
+    expect(noteLocation({ ...diffLine, path: "a``b.ts" })).toBe("```a``b.ts:42```");
+    expect(noteLocation({ ...picture, path: "a`", point: null })).toBe("Picture `` a` ``");
   });
 });
 
@@ -103,15 +106,18 @@ describe("the one message", () => {
       "",
       "1. `src/auth.ts:42`",
       "   > +const token = readCookie();",
+      "",
       "   Handle a missing cookie.",
       "",
       "2. `src/old.ts:7` (deleted line)",
       "   > -return null;",
+      "",
       "   Why was this removed?",
       "   It guarded the empty case.",
       "",
       "3. Plan \"Ship the tray\", line 12",
       "   > Migrate the table",
+      "",
       "   Do this last.",
       "",
       "4. Picture `shots/home.png`, 40% across, 63% down",
@@ -119,6 +125,7 @@ describe("the one message", () => {
       "",
       "5. Preview `report.html`",
       "   > Blocked: https://cdn.example/x.js",
+      "",
       "   Inline it.",
       "",
       "6. Preview `report.html`",
@@ -130,7 +137,17 @@ describe("the one message", () => {
     const context: ReviewNoteWhere = { ...diffLine, side: "context", quote: "if (ok) {" };
     expect(formatReviewNotes([note("a", context, "x")])).toContain("   >  if (ok) {");
     const two: ReviewNoteWhere = { ...plan, quote: "First line\nSecond line" };
-    expect(formatReviewNotes([note("a", two, "x")])).toContain("   > First line\n   > Second line\n   x");
+    expect(formatReviewNotes([note("a", two, "x")])).toContain("   > First line\n   > Second line\n\n   x");
+  });
+
+  it("keeps every line of a note inside its own list item, however wide the number", () => {
+    const many = Array.from({ length: 100 }, (_, index) =>
+      note(`n${index}`, { ...page, quote: "q" }, "first\n\n# not app text"),
+    );
+    const text = formatReviewNotes(many);
+    expect(text).toContain("9. Preview `report.html`\n   > q\n\n   first\n\n   # not app text");
+    expect(text).toContain("10. Preview `report.html`\n    > q\n\n    first\n\n    # not app text");
+    expect(text).toContain("100. Preview `report.html`\n     > q\n\n     first\n\n     # not app text");
   });
 
   it("goes after what the person typed, or alone", () => {

@@ -17,6 +17,7 @@ describe("what kind of file a path is", () => {
     "dist/app.js", "web/build/index.html", "out/main.js", "static/app.min.js", "a.min.css",
     "app.js.map", "src/api.generated.ts", "src/__generated__/types.ts", "proto/a.pb.go",
     "lib/model.g.dart", "src/gen/schema.ts", "src-tauri/gen/schemas/acl.json",
+    "android/app/build/outputs/a.json", "packages/ui/dist/index.js",
   ])("%s is generated", (path) => {
     expect(fileKind(path)).toBe("generated");
   });
@@ -24,7 +25,8 @@ describe("what kind of file a path is", () => {
   it.each([
     "src/auth.ts", "src/latest.ts", "src/contest.ts", "src/testing.md", "docs/build.md",
     "src/builder/index.ts", "src/distance.ts", "README.md", "src/generate.ts", "lockfile.ts",
-    "src/attest/index.ts", "src/outline.ts",
+    "src/attest/index.ts", "src/outline.ts", "src/build/index.ts", "web/src/out/render.ts",
+    "spec.md", "docs/api.spec.md", "notes/test.txt", "src/dist/measure.ts",
   ])("%s is code", (path) => {
     expect(fileKind(path)).toBe("code");
   });

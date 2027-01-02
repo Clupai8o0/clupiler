@@ -5,11 +5,14 @@ export type HideKinds = { tests: boolean; generated: boolean };
 const rules: [FileKind, RegExp][] = [
   ["generated", /(^|\/)(package-lock\.json|pnpm-lock\.yaml|go\.sum|bun\.lockb)$/],
   ["generated", /(^|\/)(yarn|bun|cargo|poetry|uv|gemfile|composer|podfile)\.lock$/],
-  ["generated", /(^|\/)(dist|build|out|gen|generated|__generated__)\//],
+  ["generated", /(^|\/)(gen|generated|__generated__)\//],
+  // Output folders, but not a source folder that happens to share the name.
+  ["generated", /^(?!(.*\/)?src\/)(.*\/)?(dist|build|out)\//],
   ["generated", /\.(min\.(js|css)|map|pb\.go|g\.dart)$/],
   ["generated", /\.generated\.[^/]+$/],
   ["test", /(^|\/)(tests?|specs?|__tests__|__snapshots__|e2e)\//],
-  ["test", /(^|[./_])(tests?|spec)\.[^/]+$/],
+  // By name, unless it is a document: `spec.md` is a specification.
+  ["test", /(^|[./_])(tests?|spec)\.(?!(md|mdx|txt|rst|adoc)$)[^/]+$/],
   ["test", /(^|\/)test_[^/]+\.py$/],
   ["test", /\.snap$/],
 ];

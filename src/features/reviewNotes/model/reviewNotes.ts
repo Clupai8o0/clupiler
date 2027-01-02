@@ -60,9 +60,14 @@ export function removeNote(notes: readonly ReviewNote[], id: string): readonly R
   return next.length === notes.length ? notes : next;
 }
 
+// A backslash does not escape a backtick in a code span. A fence longer than
+// any run of them does, with a space where the name starts or ends on one.
 function codePath(path: string): string {
-  const name = path.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/`/g, "\\`");
-  return "`" + name + "`";
+  const name = path.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+  const longest = Math.max(0, ...(name.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = name.startsWith("`") || name.endsWith("`") ? " " : "";
+  return fence + pad + name + pad + fence;
 }
 
 export function noteLocation(where: ReviewNoteWhere): string {
@@ -96,15 +101,21 @@ export function formatReviewNotes(notes: readonly ReviewNote[]): string {
   }
   const lines = [`Review notes (${notes.length}):`];
   notes.forEach(({ where, body }, index) => {
-    lines.push("", `${index + 1}. ${noteLocation(where)}`);
+    const number = `${index + 1}. `;
+    // Indented as wide as its number, a line stays inside its own list item
+    // whatever it says. Empty lines stay empty.
+    const inside = " ".repeat(number.length);
+    lines.push("", number + noteLocation(where));
     if (where.kind !== "image" && where.quote) {
       const mark = where.kind === "diff" ? diffMarks[where.side] : "";
       for (const line of where.quote.split(lineBreak)) {
-        lines.push(`   > ${mark}${line}`);
+        lines.push(`${inside}> ${mark}${line}`);
       }
+      // Without this gap the note reads as more of the quoted text.
+      lines.push("");
     }
     for (const line of body.split(lineBreak)) {
-      lines.push(`   ${line}`);
+      lines.push(line ? inside + line : "");
     }
   });
   return lines.join("\n");
