@@ -361,6 +361,22 @@ it("leaves an earlier dialog open on Escape", async () => {
   expect(document.querySelector(".health-panel")).toBeNull();
 });
 
+it("leaves Escape to a dialog opened above it", async () => {
+  await act(async () => openHealthPanel());
+  // The command palette can open over the panel and takes the focus.
+  const above = document.createElement("div");
+  above.setAttribute("role", "dialog");
+  const field = document.createElement("input");
+  above.append(field);
+  document.body.append(above);
+  field.focus();
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { field.dispatchEvent(escape); });
+  above.remove();
+  expect(escape.defaultPrevented).toBe(false);
+  expect(document.querySelector(".health-panel")).not.toBeNull();
+});
+
 it("does not claim zero running agents on platforms without native process tracking", async () => {
   vi.mocked(readAppUsage).mockResolvedValue(null);
   vi.mocked(readProcesses).mockResolvedValue([]);

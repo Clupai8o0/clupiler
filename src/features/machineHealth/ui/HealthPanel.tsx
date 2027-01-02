@@ -41,6 +41,10 @@ function dismiss(event?: MouseEvent) {
   closeHealthPanel();
 }
 
+function focusInPanel() {
+  return !!document.activeElement?.closest(".health-panel");
+}
+
 function keepFocusInside() {
   // A turn ending can focus the composer. Leave a newer dialog alone.
   if (!document.activeElement?.closest('[role="dialog"]')) {
@@ -70,7 +74,7 @@ export function HealthPanel(props: Props) {
   // before their listeners, but only while focus is in this panel.
   useLayoutEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && document.activeElement?.closest(".health-panel")) {
+      if (event.key === "Escape" && !event.defaultPrevented && focusInPanel()) {
         event.preventDefault();
         event.stopImmediatePropagation();
         closeHealthPanel();
@@ -138,7 +142,7 @@ function HealthDialog({
   }
 
   return (
-    <Modal title="Machine health" onClose={dismiss} fitViewport
+    <Modal title="Machine health" onClose={dismiss} fitViewport ownsEscape={focusInPanel}
       className="health-panel" description={summary}>
       <div className="px-2 pt-3 pb-4 text-[12px] text-content">
         {failed && (
