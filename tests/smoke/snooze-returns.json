@@ -1,0 +1,185 @@
+{
+  "name": "snooze-returns",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.smoke.needsLedger": "1",
+      "monocode.smoke.snoozeSeconds": "8"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] snooze-me"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: snooze-me",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "contextmenu",
+      "selector": "[data-session-card]"
+    },
+    {
+      "do": "click",
+      "text": "Snooze"
+    },
+    {
+      "do": "waitFor",
+      "text": "Smoke test: a few seconds",
+      "timeout": 3000
+    },
+    {
+      "do": "measure",
+      "name": "snooze-leaves-list",
+      "selector": "[data-reminder-sessions]",
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "text": "Smoke test: a few seconds"
+      }
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-card]",
+      "timeout": 2000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "click",
+      "selector": "button[title=\"Snoozed\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-reminder-sessions] [data-unsnooze]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-snoozed"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-card] [data-session-needs=\"snooze\"]",
+      "timeout": 45000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-reminder-sessions]",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-snooze-lit=\"1\"][data-snooze-live=\"1\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-back"
+    },
+    {
+      "do": "click",
+      "selector": "[data-session-card]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-ledger][data-snooze-lit=\"1\"][data-snooze-cleared=\"1\"][data-snooze-live=\"0\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-needs]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-opened"
+    },
+    {
+      "do": "wait",
+      "ms": 1000
+    },
+    {
+      "do": "reload"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-card]",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 6000
+    },
+    {
+      "do": "expect",
+      "selector": "[data-needs-ledger][data-snooze-lit=\"0\"][data-snooze-live=\"0\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-needs]",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-reminder-sessions]",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "04-after-reload"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
