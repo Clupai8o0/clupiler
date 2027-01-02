@@ -16,6 +16,7 @@ vi.mock("../../ringPlaces/model/ringPlaces", () => ({
 }));
 
 import {
+  announceLinkedActivity,
   announceUpdateAvailable,
   loadSoundsEnabled,
   playCue,
@@ -26,6 +27,7 @@ import {
   SOUNDS_VOLUME,
 } from "./sounds";
 import { updateNotificationPreferences } from "../../notifications/model/notificationPreferences";
+import { setMuted } from "../../mute/model/mute";
 
 const KEY = "monocode.sounds";
 
@@ -204,5 +206,27 @@ describe("sounds", () => {
       vi.unstubAllGlobals();
       play.mockReset();
     }
+  });
+});
+
+describe("linked pull request and issue sound", () => {
+  const card = {
+    status: "ready",
+    kind: "pr",
+    repo: "o/r",
+    number: 1,
+    updatedAt: Date.now() + 60_000,
+  } as Parameters<typeof announceLinkedActivity>[1];
+
+  it("is skipped for a muted chat", async () => {
+    mockLocalStorage();
+    resetSoundCues();
+    play.mockClear();
+    ringAllowed.mockReturnValue(true);
+    await setMuted("quiet", true, async () => {});
+    announceLinkedActivity("quiet", card);
+    expect(play).not.toHaveBeenCalled();
+    announceLinkedActivity("loud", card);
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });

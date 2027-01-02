@@ -171,7 +171,7 @@ function parseClickStep(
   record: Record<string, unknown>,
   index: number,
   label: string,
-): { do: "click"; text?: string; selector?: string; nth?: number } {
+): { do: "click"; text?: string; selector?: string; nth?: number; right?: boolean } {
   const text =
     record.text === undefined
       ? undefined
@@ -196,10 +196,12 @@ function parseClickStep(
   ) {
     throw new Error(`step ${index}: nth needs a selector and a whole number >= 0`);
   }
-  if (text) return { do: "click", text };
+  // A right click opens the target's menu.
+  const right = record.right === true ? { right: true } : {};
+  if (text) return { do: "click", text, ...right };
   return nth === undefined
-    ? { do: "click", selector: selector! }
-    : { do: "click", selector: selector!, nth };
+    ? { do: "click", selector: selector!, ...right }
+    : { do: "click", selector: selector!, nth, ...right };
 }
 
 function parseHealthCheck(record: Record<string, unknown>, index: number): HealthCheckStep {

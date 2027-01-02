@@ -419,7 +419,7 @@ export class HostStore {
 
   updateSession(
     id: string,
-    patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null },
+    patch: { title?: string; archived?: boolean; pinned?: boolean; muted?: boolean; linkedWorkItem?: LinkedWorkItem | null },
   ): HostSessionSummary {
     return this.transaction(() => {
       const current = this.session(id);
@@ -431,6 +431,7 @@ export class HostStore {
           revision: current.revision + 1,
           archived: patch.archived ?? current.archived,
           pinned: patch.pinned ?? current.pinned,
+          muted: patch.muted ?? current.muted,
           session: {
             ...current.session,
             ...(patch.title === undefined ? {} : { title: patch.title.trim() }),
@@ -742,6 +743,7 @@ export function summary(value: HostSession): HostSessionSummary {
     createdAt: value.createdAt ?? value.updatedAt,
     archived: value.archived,
     pinned: value.pinned,
+    muted: value.muted,
     startedOn: value.startedOn,
     accountId: value.accountId,
     movedTo: value.movedTo,

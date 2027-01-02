@@ -9,6 +9,7 @@ import type { HostSessionSummary, UpdateSessionCommand } from "../../connections
 import { usePhoneChatUpdates } from "../../mobile/hooks/usePhoneChatUpdates";
 import { NO_OWNER_COPY, phoneSnapshot } from "../../mobile/model/phoneChat";
 import { isMonoSession } from "../../monos/model/mono";
+import { setMuted, subscribeMuted } from "../../mute/model/mute";
 import { powerSaving, subscribePower } from "../../power/model/powerMode";
 import {
   loadArchivedProjects, loadPinnedProjects, normalizeProjectPath, sameProjectPath, subscribeProjectPathsChanged, type RecentProject,
@@ -395,9 +396,9 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
       if (!session) {
         throw new Error(NO_OWNER_COPY);
       }
-      // Pinning changes a flag kept beside the chat. Renaming or archiving
+      // Pinning and muting change a flag kept beside the chat. Renaming or archiving
       // would change the chat itself, which its owner alone can do.
-      if (viewsChat(id) && !("pinned" in patch)) {
+      if (viewsChat(id) && !("pinned" in patch) && !("muted" in patch)) {
         throw new Error(RUNS_IN_ANOTHER_WINDOW);
       }
       const latest = published.get(id);
@@ -410,6 +411,11 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace, l
     };
     try {
       check();
+      if ("muted" in patch) {
+        await setMuted(id, patch.muted);
+        saved.delete(current.cwd);
+        return { accepted: true };
+      }
       const result = await workspace().updateSession?.(id, patch, check);
       if (result?.accepted) saved.delete(current.cwd);
       return result;
@@ -458,6 +464,7 @@ export function usePhoneHub(
     const stopSessions = store.observe(hub.changed);
     const stopPower = subscribePower(hub.changed);
     const stopPaths = subscribeProjectPathsChanged(hub.changed);
+    const stopMutes = subscribeMuted(hub.changed);
     const stopLabels = subscribeTabGroupLabels(hub.changed);
     window.addEventListener(TAB_GROUP_LOGOS_CHANGED, hub.changed);
     const watchRuntimes = () => [...listRuntimes().values()].map(runtime => runtime.subscribe(hub.changed));
@@ -477,6 +484,7 @@ export function usePhoneHub(
       stopSessions();
       stopPower();
       stopPaths();
+      stopMutes();
       stopLabels();
       window.removeEventListener(TAB_GROUP_LOGOS_CHANGED, hub.changed);
       stopRegistry();

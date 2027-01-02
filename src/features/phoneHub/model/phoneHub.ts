@@ -1,3 +1,4 @@
+import { isMuted } from "../../mute/model/mute";
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import type {
   HostCommand, HostProject, HostSession, HostSessionSummary,
@@ -119,6 +120,7 @@ export function buildEntry(chat: HubChat, includeContent: boolean, previous?: Pu
     createdAt: row.createdAt,
     updatedAt,
     pinned: row.pinned,
+    muted: isMuted(row.id) || undefined,
     archived: row.archived,
   };
   const summary: HostSessionSummary = {

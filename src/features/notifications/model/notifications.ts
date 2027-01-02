@@ -8,6 +8,7 @@ import {
 } from "./notificationPreferences";
 import { monoReplyText } from "../../monos/model/monoReaction";
 import { knownNotificationProject } from "./notificationProjects";
+import { isMuted } from "../../mute/model/mute";
 
 export const NOTIFICATIONS_KEY = "monocode.notifications";
 
@@ -265,7 +266,7 @@ export async function notifySession(
   event: NotificationEvent,
   sessionVisible: boolean,
 ): Promise<boolean> {
-  if (session.inboxAsk) return false;
+  if (session.inboxAsk || isMuted(session.id)) return false;
   const occurredAt = Date.now();
   const project = knownNotificationProject(session.cwd);
   if (!project) return false;
@@ -336,7 +337,8 @@ async function announceSession(
   sessionVisible: boolean,
   again = false,
 ): Promise<void> {
-  if (session.inboxAsk) return;
+  // A muted chat still lights needs-you and counts on the Dock; it just never rings.
+  if (session.inboxAsk || isMuted(session.id)) return;
   noteBannerForSmoke(event, again);
   const occurredAt = Date.now();
   const project = knownNotificationProject(session.cwd);

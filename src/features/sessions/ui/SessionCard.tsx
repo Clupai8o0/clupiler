@@ -35,6 +35,7 @@ import { RevealHeight } from "../../../shared/ui/RevealHeight";
 import { StartedOnPhone } from "../../../shared/ui/StartedOnPhone";
 import { useAsleep } from "../../machineHealth/hooks/useAsleep";
 import { AsleepMark } from "../../machineHealth/ui/AsleepMark";
+import { MutedMark } from "../../mute/ui/MutedMark";
 import type { NeedsKind } from "../../needsYou/model/needsYou";
 import { NEEDS_LOOK } from "../../needsYou/ui/needsLook";
 import { orchestrationTaskLabel } from "../../orchestration/model/orchestrationSummary";
@@ -688,6 +689,7 @@ export const SessionCard = memo(function SessionCard({
                     strokeWidth={1.75}
                   />
                 ) : null}
+                <MutedMark sessionId={session.id} />
                 <ParticleText
                   text={title}
                   className={`line-clamp-1 min-w-0 flex-1 leading-tight ${
@@ -818,6 +820,7 @@ export const SessionCard = memo(function SessionCard({
                     strokeWidth={1.75}
                   />
                 ) : null}
+                <MutedMark sessionId={session.id} size="size-3" />
                 <ParticleText
                   text={title}
                   className="line-clamp-1 text-[13px] font-semibold leading-snug text-content"

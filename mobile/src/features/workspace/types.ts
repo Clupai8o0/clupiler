@@ -131,6 +131,8 @@ export type SessionSummary = {
   worktreePath?: string;
   /** Its permission mode, as the desktop's access picker sets it. */
   runtimeMode?: RuntimeMode;
+  /** Muted on the computer: no notifications. */
+  muted?: boolean;
   updatedAt: number;
   busy?: boolean;
   /** What it waits on the user for; absent from an older desktop. */

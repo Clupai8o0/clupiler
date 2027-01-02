@@ -163,6 +163,7 @@ import { ProjectRail } from "./ProjectRail";
 import { useProjectSpaces } from "./ProjectSpaces";
 import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
 import { RailAction, RailSearch } from "./RailAction";
+import { muteMenu } from "../../features/mute/hooks/muteMenu";
 import { useSleepMenu } from "../../features/machineHealth/hooks/useSleepMenu";
 import type { SleepChatDeps } from "../../features/machineHealth/model/sleepChat";
 import {
@@ -193,9 +194,8 @@ import { LinkSessionWorkItemDialog } from "../../features/sessions/ui/LinkSessio
 import { hiddenSnoozeIds } from "../../features/snooze/model/snooze";
 import { runSnoozeChoice, snoozeMenuItems } from "../../features/snooze/ui/snoozeMenu";
 import { SnoozedRow } from "../../features/snooze/ui/SnoozedRow";
-import {
-  type SessionReminder,
-} from "../../features/sessions/model/sessionReminders";
+import type { SessionReminder } from "../../features/sessions/model/sessionReminders";
+import { folderMenuItems } from "../../features/sessions/model/sessionMenu";
 import { SessionsEmpty } from "../../features/sessions/ui/SessionsEmpty";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
 import { SourceControl } from "../../features/source-control/ui/SourceControl";
@@ -1497,6 +1497,11 @@ function SidebarComponent({
     sleep,
   );
   const snoozeMenu = snoozeMenuItems(reminders, menuSessionIds, !!onSetReminders, !!onCancelReminders);
+  const mute = muteMenu(
+    menuSessionIds,
+    (id) => (remoteProject || isEngine(id) ? remoteTarget(id) : undefined),
+    refreshRemoteProjectSessions,
+  );
   const allMenuSessionsPinned =
     menuSessions.length > 0 && menuSessions.every((session) => session.pinned);
   const allMenuSessionsArchived =
@@ -1515,11 +1520,6 @@ function SidebarComponent({
   const menuFolder = folderMenu
     ? sessionFolders.find((folder) => folder.id === folderMenu.folderId)
     : undefined;
-  const folderMenuItems: ExplorerMenuItem[] = [
-    { kind: "item", id: "rename", label: "Rename", shortcut: "F2" },
-    { kind: "sep" },
-    { kind: "item", id: "ungroup", label: "Ungroup" },
-  ];
   const sessionMenuItems: ExplorerMenuItem[] = [
     ...snoozeMenu.unsnooze,
     ...(onPinSession || onPinSessions
@@ -1599,6 +1599,7 @@ function SidebarComponent({
           },
         ]
       : []),
+    mute.item,
     ...(sleepMenu ? [sleepMenu.item] : []),
     ...(onArchiveSession ||
     onArchiveSessions ||
@@ -1672,6 +1673,10 @@ function SidebarComponent({
     const archived = allMenuSessionsArchived;
     const pinned = allMenuSessionsPinned;
     closeSessionMenu();
+    if (id === "mute") {
+      mute.pick();
+      return;
+    }
     if (id === "sleep") {
       sleepMenu?.pick();
       return;

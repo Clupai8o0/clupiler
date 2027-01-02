@@ -1,3 +1,4 @@
+import { feedMuted } from "../../mute/model/mute";
 import { forgetDraft, refreshSavedChatState, saveDraft, savedDraft } from "./chatStateStore";
 import { STALE_QUEUE_MS } from "../model/queueHolds";
 import type { Checklist } from "../../checklist/model/types";
@@ -104,6 +105,7 @@ export type SessionSummary = {
   updatedAt: number;
   archived?: boolean;
   pinned?: boolean;
+  muted?: boolean;
   draft?: boolean;
   linkedWorkItem?: LinkedWorkItem;
   automationId?: string;
@@ -766,6 +768,7 @@ export async function listSessionsByProject(
   const rows = await invoke<SessionSummary[]>("session_list_by_project", {
     cwd: normalizeProjectPath(cwd),
   });
+  feedMuted(rows);
   return rows.map(normalizeSummary);
 }
 
@@ -781,6 +784,7 @@ export function rebaseProjectSessions(
 
 export async function listLinkedSessions(): Promise<SessionSummary[]> {
   const rows = await invoke<SessionSummary[]>("session_list_linked");
+  feedMuted(rows);
   return rows.map(normalizeSummary);
 }
 
@@ -1904,6 +1908,7 @@ function normalizeSummary(summary: SessionSummary): SessionSummary {
     deletions: summary.deletions ?? 0,
     archived: summary.archived || undefined,
     pinned: summary.pinned || undefined,
+    muted: summary.muted || undefined,
     draft: summary.draft || undefined,
     sidebarHidden: summary.sidebarHidden === true || undefined,
     linkedWorkItem,

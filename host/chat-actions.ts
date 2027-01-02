@@ -4,11 +4,12 @@ import type { HostChat, HostProject, HostSessionSummary, UpdateSessionCommand } 
 type Params = Record<string, unknown>;
 
 export function phonePatch(params: Params): UpdateSessionCommand["patch"] | { archived: false } {
-  const { commandId, sessionId, projectId, title, pinned, archived } = params;
+  const { commandId, sessionId, projectId, title, pinned, muted, archived } = params;
   if (typeof commandId !== "string" || !commandId.trim() || typeof sessionId !== "string" ||
     typeof projectId !== "string" || Object.keys(params).length !== 4) throw new Error("Invalid request");
   if (typeof title === "string" && title.trim() && title.trim().length <= 200) return { title: title.trim() };
   if (typeof pinned === "boolean") return { pinned };
+  if (typeof muted === "boolean") return { muted };
   if (typeof archived === "boolean") return { archived };
   throw new Error("Invalid request");
 }
@@ -18,6 +19,7 @@ export function chatRow(row: HostSessionSummary): HostChat {
     needsInput, draft, runtimeMode, line, request } = row;
   return { id, projectId, title, harness, model, status, revision, runId, updatedAt, pinned,
     needsInput, draft, runtimeMode, line, request, ...(row.background && { background: row.background }),
+    ...(row.muted && { muted: true }),
     ...(row.waiting && { waiting: row.waiting }) };
 }
 

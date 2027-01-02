@@ -159,7 +159,8 @@ export function startPublisher(options: Options) {
         const { patch } = command;
         if (!patch || typeof patch !== "object" || Object.keys(patch).length !== 1 ||
           !("title" in patch && typeof patch.title === "string" && patch.title.trim() && patch.title.length <= 200 ||
-            "pinned" in patch && typeof patch.pinned === "boolean" || "archived" in patch && patch.archived === true)) {
+            "pinned" in patch && typeof patch.pinned === "boolean" ||
+            "muted" in patch && typeof patch.muted === "boolean" || "archived" in patch && patch.archived === true)) {
           return { accepted: false, error: "Invalid chat change" };
         }
         if (expired()) return { accepted: false, error: "Chat request expired" };

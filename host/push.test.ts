@@ -906,3 +906,19 @@ it("does not accept a malformed mirror request or treat a stale transcript as a 
   await advance(5000);
   expect(sender.send).not.toHaveBeenCalled();
 });
+
+it("does not push anything for a muted chat, and pushes again once unmuted", async () => {
+  const { phone, call, sender, local, engine } = setup();
+  await call(phone, "push.register", registration);
+  const { sessionId, emit } = await local();
+  engine.updateSession(sessionId, { muted: true });
+  emit({ type: "approval.requested", requestId: 3, title });
+  await advance(5000);
+  expect(sender.send).not.toHaveBeenCalled();
+  emit({ type: "approval.resolved", requestId: 3, decision: "allow" });
+  await advance(1);
+  engine.updateSession(sessionId, { muted: false });
+  emit({ type: "approval.requested", requestId: 4, title });
+  await advance(5000);
+  expect(sender.send).toHaveBeenCalledOnce();
+});
