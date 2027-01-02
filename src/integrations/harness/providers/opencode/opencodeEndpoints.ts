@@ -11,6 +11,8 @@ export type OwnEndpoint = {
   url: string;
   models: string[];
   limits?: Record<string, { context: number; output: number }>;
+  /** Only when it is known whether a model can see pictures; what the file says stays otherwise. */
+  images?: Record<string, boolean>;
 };
 
 export type ConfigEdit = {
@@ -191,6 +193,17 @@ function fileFor(files: OpenCodeConfigFiles, id: string): keyof OpenCodeConfigFi
   return strict ?? order.find((file) => !files[file]?.trim()) ?? refuse(files.json!);
 }
 
+/** OpenCode sends pictures only to a model whose entry says it takes them. */
+function withImages(model: unknown, images: boolean | undefined): unknown {
+  if (images === undefined) {
+    return model;
+  }
+  const { attachment: _attachment, modalities: _modalities, ...rest } = asRecord(model) ?? {};
+  return images
+    ? { ...rest, attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+    : rest;
+}
+
 /** Add or change an endpoint, keeping everything else in the file. */
 export function saveEndpointEdit(
   files: OpenCodeConfigFiles,
@@ -212,10 +225,10 @@ export function saveEndpointEdit(
     [place]: { ...asRecord(old[place]), baseURL: endpoint.url },
     models: Object.fromEntries(
       endpoint.models.map((id) => {
-        const oldModel = oldModels[id];
+        const oldModel = withImages(oldModels[id] ?? { name: id }, endpoint.images?.[id]);
         const limit = endpoint.limits?.[id];
         if (!limit) {
-          return [id, oldModel ?? { name: id }];
+          return [id, oldModel];
         }
         return [
           id,

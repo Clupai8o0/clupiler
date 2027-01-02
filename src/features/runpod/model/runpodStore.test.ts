@@ -56,6 +56,18 @@ it("tries a failed menu change again without waiting for news, and a removal at 
   expect(mocks.sync).toHaveBeenCalledTimes(5);
 });
 
+it("looks every minute whether the model is still in the menu, until it is off", async () => {
+  await start(snapshot(1, "run1"));
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(mocks.sync).toHaveBeenCalledTimes(3);
+  expect(mocks.sync).toHaveBeenLastCalledWith("run1");
+  publish(snapshot(2));
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(mocks.sync).toHaveBeenCalledTimes(4);
+  expect(mocks.sync).toHaveBeenLastCalledWith(null);
+});
+
 it("asks again soon while another window is adding the model, without calling it a problem", async () => {
   mocks.sync.mockResolvedValueOnce({ later: true });
   await start(snapshot(1, "run1"));

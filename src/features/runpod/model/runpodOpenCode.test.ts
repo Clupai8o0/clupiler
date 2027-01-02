@@ -8,6 +8,7 @@ const info: RunpodEndpointInfo = {
   key: "run-key",
   model: "deepseek",
   contextTokens: 131072,
+  images: true,
   mine: true,
 };
 const wanted: OwnEndpoint = {
@@ -16,6 +17,7 @@ const wanted: OwnEndpoint = {
   url: info.url,
   models: ["deepseek"],
   limits: { deepseek: { context: 131072, output: 32000 } },
+  images: { deepseek: true },
 };
 
 function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpoint: RunpodEndpointInfo | null = info) {
@@ -30,6 +32,8 @@ function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpo
   };
   const deps: RunpodOpenCodeDeps = {
     endpoint: vi.fn(async () => endpoint),
+    saved: vi.fn(async () => current),
+    listed: vi.fn(async () => true),
     open: vi.fn(async () => api),
     showNewModels: step("show"),
     dropModels: step("drop"),
@@ -40,13 +44,40 @@ function fixture(start: string | null = null, current: OwnEndpoint[] = [], endpo
 
 describe("the rented model in OpenCode", () => {
   it("is added once per run, with its key and limits", async () => {
-    const f = fixture();
+    const current: OwnEndpoint[] = [];
+    const f = fixture(null, current);
     expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    current.push(wanted);
     expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
     expect(f.log).toEqual(["save", "close", "show"]);
     expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
     await syncRunpodModel("run1", f.deps);
     expect(f.deps.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("comes back when something took it out while the model is on", async () => {
+    const f = fixture("run1", []);
+    expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+    expect(f.api.saveEndpoint).toHaveBeenCalledWith(wanted, "run-key", undefined);
+    expect(f.log).toEqual(["save", "close", "show"]);
+    expect(f.added()).toBe("run1");
+    // Left to the window that added it.
+    const other = fixture("run1", [], { ...info, key: "", mine: false });
+    expect(await syncRunpodModel("run1", other.deps)).toBeUndefined();
+    expect(other.deps.open).not.toHaveBeenCalled();
+  });
+
+  it("gets a menu that missed it up to date, without touching the settings", async () => {
+    for (const mine of [true, false]) {
+      // The address was changed by hand: still ours, and left as it is.
+      const f = fixture("run1", [{ ...wanted, url: "http://127.0.0.1:43118/v1" }], { ...info, mine });
+      vi.mocked(f.deps.listed).mockResolvedValueOnce(false);
+      expect(await syncRunpodModel("run1", f.deps)).toBeUndefined();
+      expect(f.deps.showNewModels).toHaveBeenCalledWith("deepseek");
+      await syncRunpodModel("run1", f.deps);
+      expect(f.log).toEqual(["show"]);
+      expect(f.deps.open).not.toHaveBeenCalled();
+    }
   });
 
   it("is tried again when the menu did not get it", async () => {

@@ -218,3 +218,18 @@ it("reads limits from both settings files and ignores incomplete ones", () => {
     { ...server, limits: { fast: { context: 8192, output: 2048 } } },
   ]);
 });
+
+it("says which models take pictures, and leaves the user's own answer when it isn't known", () => {
+  const model = (images?: Record<string, boolean>, json: string | null = null) => {
+    const { text } = saveEndpointEdit({ json, jsonc: null }, { ...server, models: ["fast"], images });
+    return { text, entry: JSON.parse(text).provider.lab.models.fast };
+  };
+  const seeing = model({ fast: true });
+  expect(seeing.entry).toEqual({
+    name: "fast",
+    attachment: true,
+    modalities: { input: ["text", "image"], output: ["text"] },
+  });
+  expect(model(undefined, seeing.text).entry).toEqual(seeing.entry);
+  expect(model({ fast: false }, seeing.text).entry).toEqual({ name: "fast" });
+});

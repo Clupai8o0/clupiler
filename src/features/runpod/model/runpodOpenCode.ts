@@ -10,6 +10,8 @@ export type RunpodEndpointInfo = {
   key: string;
   model: string;
   contextTokens: number;
+  /** The model can see pictures. */
+  images: boolean;
   mine: boolean;
 };
 
@@ -20,6 +22,10 @@ export type RunpodOpenCodeApi = Pick<
 
 export type RunpodOpenCodeDeps = {
   endpoint: () => Promise<RunpodEndpointInfo | null>;
+  /** What the settings file holds now. Only reads it, so it can be asked every minute. */
+  saved: () => Promise<OwnEndpoint[]>;
+  /** Whether this window's model menu has the model. */
+  listed: (model: string) => Promise<boolean>;
   open: () => Promise<RunpodOpenCodeApi>;
   /** Fails when the menu does not list this model afterwards. */
   showNewModels: (model: string) => Promise<void>;
@@ -30,18 +36,28 @@ export type RunpodOpenCodeDeps = {
 
 const ADDED_KEY = "monocode.runpod.opencode";
 
+async function listed(model: string): Promise<boolean> {
+  const { modelsFor } = await import("../../sessions/model/models");
+  return modelsFor("opencode").some(({ nativeId }) => nativeId === `${ENDPOINT_ID}/${model}`);
+}
+
 export const appRunpodOpenCodeDeps: RunpodOpenCodeDeps = {
   endpoint: runpodEndpoint,
+  saved: async () => {
+    const { readOpenCodeConfig } = await import("../../../integrations/harness/core/child");
+    const { readEndpoints } = await import("../../../integrations/harness/providers/opencode/opencodeEndpoints");
+    return readEndpoints(await readOpenCodeConfig());
+  },
+  listed,
   open: async () => {
     const { OpenCodeProviders } = await import("../../../integrations/harness/providers/opencode/opencodeProviders");
     return OpenCodeProviders.open();
   },
   showNewModels: async (model) => {
     const { showNewModels } = await import("../../providers/model/modelProviders");
-    const { modelsFor } = await import("../../sessions/model/models");
     await showNewModels();
     // A failed look leaves the old list without a word, while the GPU is being paid for.
-    if (!modelsFor("opencode").some(({ nativeId }) => nativeId === `${ENDPOINT_ID}/${model}`)) {
+    if (!(await listed(model))) {
       throw new Error("OpenCode doesn't list the model yet. Clupiler tries again in a minute.");
     }
   },
@@ -65,6 +81,7 @@ function wantedEndpoint(info: RunpodEndpointInfo): OwnEndpoint {
         output: Math.min(32000, Math.floor(info.contextTokens / 4)),
       },
     },
+    images: { [info.model]: info.images },
   };
 }
 
@@ -81,6 +98,27 @@ function problemText(cause: unknown): string {
 }
 
 /** `readyRun` is the run whose model answers now, or null when none does. */
+/**
+ * True when the model of this run is still where it was put, or someone put
+ * their own there. Another program can rewrite OpenCode's settings, and the
+ * menu can miss a change, while the GPU is being paid for.
+ */
+async function stillThere(deps: RunpodOpenCodeDeps): Promise<boolean> {
+  const info = await deps.endpoint();
+  if (!info) {
+    return true;
+  }
+  const entry = (await deps.saved()).find(({ id }) => id === ENDPOINT_ID);
+  if (!entry) {
+    // The window that added it puts it back.
+    return !info.mine;
+  }
+  if (isOurs(entry) && entry.models.includes(info.model) && !(await deps.listed(info.model))) {
+    await deps.showNewModels(info.model);
+  }
+  return true;
+}
+
 async function sync(
   readyRun: string | null,
   deps: RunpodOpenCodeDeps,
@@ -88,7 +126,7 @@ async function sync(
   try {
     const added = deps.added.get();
     // The common case, so an ordinary app start never launches OpenCode for this.
-    if (readyRun === added) {
+    if (readyRun === added && (readyRun === null || (await stillThere(deps)))) {
       return;
     }
     if (readyRun) {

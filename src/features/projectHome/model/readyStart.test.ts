@@ -210,3 +210,33 @@ it("starts a bug report whose reporting chat is gone, with Operator still checke
   policy.projects = { "/link": { operator: false } };
   await expect(checkedReadyLaunch(bug)).rejects.toThrow(/Operator is off/);
 });
+
+it("starts a bug report on today's default when the model it was saved with is gone", async () => {
+  setHarnessModels("opencode", [
+    { harness: "opencode", id: "opencode:example/current", name: "Current" },
+  ]);
+  setHarnessModels("codex", [{ harness: "codex", id: "codex:gpt-6.3-astra", name: "Astra" }]);
+  localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "codex", model: "codex:gpt-6.3-astra" }));
+  const bug: ReadyItem = {
+    ...item, reason: "bug", from: "gone", fromProject: "decomp",
+    launch: {
+      ...item.launch, harness: "opencode", model: "opencode:clupiler-runpod/Qwen",
+      modelSettings: { effort: "x" }, sessionPatch: { title: "Work" },
+    },
+  };
+  const launch = await checkedReadyLaunch(bug);
+  expect(refresh).toHaveBeenCalledWith(["opencode"]);
+  expect(launch).toMatchObject({ harness: "codex", model: "codex:gpt-6.3-astra", prompt: "Work" });
+  expect(launch.modelSettings).not.toEqual({ effort: "x" });
+  // Also when the last chat used the rented model itself.
+  localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "opencode", model: "opencode:clupiler-runpod/Qwen" }));
+  await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ model: "opencode:example/current" });
+  // A provider that is gone altogether is no dead end either.
+  available.mockImplementation((id: string) => id !== "opencode");
+  localStorage.setItem("monocode.lastModel", JSON.stringify({ harness: "codex", model: "codex:gpt-6.3-astra" }));
+  await expect(checkedReadyLaunch(bug)).resolves.toMatchObject({ harness: "codex" });
+  // An agent asked for this exact model: never swap it silently.
+  available.mockReturnValue(true);
+  const suggested = { ...bug, reason: "suggested" as const, launch: { ...bug.launch, sessionPatch: { startedBy: "lead" } } };
+  await expect(checkedReadyLaunch(suggested, "/link")).rejects.toThrow(/model is unavailable/i);
+});
