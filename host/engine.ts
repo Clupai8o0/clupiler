@@ -1839,6 +1839,8 @@ export class HostEngine {
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
           const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed &&
+            // As below: nothing goes to an agent put in this one's place.
+            agent === addedAgent(session.harness) &&
             // As it will be saved: settling drops a reply that is only a stray mark.
             continuable({ ...latest, session: stopStreaming(latest.session, Date.now()) });
           const message = this.closing
