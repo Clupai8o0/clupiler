@@ -2070,9 +2070,10 @@ export class HostEngine {
     this.closeReason = reason;
     this.closing = true;
     // A turn a background job woke stays out: it has no message, intent or queue
-    // hold of its own to go on with, and its job is gone.
+    // hold of its own to go on with, and its job is gone. So does a message such
+    // a turn joined: the output may be the job's, with the message still unsent.
     for (const active of this.running.values()) {
-      active.cutShort = active.providerStart == null && !active.sendEnded;
+      active.cutShort = active.providerStart == null && !active.joined.length && !active.sendEnded;
     }
     this.control.stopping = true;
     this.control.orchestrator.suspend();

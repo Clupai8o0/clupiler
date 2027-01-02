@@ -315,6 +315,22 @@ describe("sessions.watch", () => {
       expect(s.store.session(id).continueOnStart).toBeUndefined();
     });
 
+    it("leaves a message that a woken turn joined before it went out", async () => {
+      const s = setup();
+      let watcher!: ProviderSessionWatcher;
+      s.provider.watchSession = (_, watch) => { watcher = watch; return () => {}; };
+      const made = s.store.session(s.create());
+      s.store.save({ ...made, revision: made.revision + 1, session: { ...made.session, providerSessionId: "thread" } },
+        { type: "test" });
+      const id = made.session.id;
+      s.engine.command({ type: "send", commandId: "joined-send", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(s.turn()).toBeDefined());
+      watcher.turnStarted("job")({ type: "message.delta", text: "The build passed." });
+      await s.engine.close();
+      expect(s.store.session(id)).toMatchObject({ status: "interrupted" });
+      expect(s.store.session(id).continueOnStart).toBeUndefined();
+    });
+
     it("hands back to the chat that started it once it has really finished", async () => {
       const { s, lead, next } = await cut();
       const cards = () => s.store.session(lead).session.blocks.length;
