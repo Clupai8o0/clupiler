@@ -1652,6 +1652,15 @@ function listRouting(
   return { harnesses, ...(health ? { health } : {}), routing: { settings, notes } };
 }
 
+// A Learn read runs again too: the project may now be a client's.
+const FRESH_READS = new Set([
+  "learn.status", "learn.pack.read", "runpod.status", "runpod.gpus", "runpod.bill", "bugs.list",
+]);
+
+/** A repeated request gets today's answer, not the one saved for its request ID. */
+export const isFreshRead = (action: string, habitRun: boolean) =>
+  FRESH_READS.has(action) || (habitRun && action === "projects.look");
+
 export async function handleAgentApp(
   source: Session,
   requestId: string,

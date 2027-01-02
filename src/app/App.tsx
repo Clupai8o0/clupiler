@@ -50,6 +50,7 @@ import {
 } from "../features/sessions/model/sessionStateStore";
 import {
   handleAgentApp,
+  isFreshRead,
   canAccessAgentAppProject,
   habitTargetDenial,
   requireDelegationMode,
@@ -192,6 +193,7 @@ import {
   LEARN_CHAT_EVENT,
 } from "../features/learning/model/tutor";
 import type { LearnChatRequest } from "../features/learning/model/types";
+import { RunpodProgressSlot } from "../features/runpod/ui/RunpodProgressSlot";
 import { chooseRunpodSetupAgent } from "../features/runpod/model/setupAgent";
 import { RUNPOD_CHAT_EVENT, RUNPOD_CHAT_TITLE, setupPrompt, type RunpodChatRequest } from "../features/runpod/model/setupChat";
 import { usePrivateProject } from "../features/projects/hooks/usePrivateProject";
@@ -1191,11 +1193,6 @@ const LearnView = lazySurface(
   },
   { suspense: false },
 );
-const RunpodProgressHost = lazy(async () => {
-  const module = await import("../features/runpod/ui/RunpodProgressHost");
-  return { default: module.RunpodProgressHost };
-});
-
 const RunpodView = lazySurface(
   async () => {
     const module = await import("../features/runpod/ui/RunpodView");
@@ -13168,15 +13165,7 @@ options?.monoBubble;
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
         // Recheck access even if a habit retries after a policy change.
-        // A Learn read also runs again: the project may now be a client's.
-        const freshRead = isChatAction(payload.action) ||
-          (payload.action === "projects.look" && isHabitRun(source.id)) ||
-          payload.action === "learn.status" ||
-          payload.action === "learn.pack.read" ||
-          payload.action === "runpod.status" ||
-          payload.action === "runpod.gpus" ||
-          payload.action === "runpod.bill" ||
-          payload.action === "bugs.list";
+        const freshRead = isChatAction(payload.action) || isFreshRead(payload.action, isHabitRun(source.id));
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
@@ -17269,13 +17258,11 @@ options?.monoBubble;
               }}
             />
           )}
-          <Suspense fallback={null}>
-            <RunpodProgressHost
-              footerHidden={usageFooter === null}
-              runpodViewOpen={runpodViewOpen}
-              onOpenRunpod={onOpenRunpod}
-            />
-          </Suspense>
+          <RunpodProgressSlot
+            footerHidden={usageFooter === null}
+            runpodViewOpen={runpodViewOpen}
+            onOpenRunpod={onOpenRunpod}
+          />
           <HarnessUpdateNotice onHeightChange={setHarnessUpdateHeight} />
           <AccountHealthNotice
             bottomOffset={42 + (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)}
