@@ -108,6 +108,7 @@ fn run_with_phase(phase: Phase) -> Run {
         stock: Stock::High,
         data_center: "dc1".into(),
         model_bytes: 1_000_000,
+        images: false,
         volume_id: None,
         needs_download: true,
         gpu_hour: 1.0,
@@ -395,6 +396,40 @@ fn setup_rejects_bad_limits() {
 }
 
 #[test]
+fn old_quotes_default_to_text_only() {
+    let mut saved = serde_json::to_value(run_with_phase(Phase::Ready).quote).unwrap();
+    saved.as_object_mut().unwrap().remove("images");
+    let quote: Quote = serde_json::from_value(saved).unwrap();
+    assert!(!quote.images);
+}
+
+#[test]
+fn endpoint_images_follow_only_the_settings_used_for_this_gpu() {
+    use crate::runpod::pod::accepts_images;
+
+    let mut quote = run_with_phase(Phase::Ready).quote;
+    assert!(!accepts_images(&quote));
+    quote.images = true;
+    quote.setup.gpus.push(gpu_choice("gpu-2", 1));
+    quote.setup.gpus[1].args = strings(&["--language-model-only"]);
+    assert!(accepts_images(&quote));
+    quote.gpu_index = 1;
+    assert!(!accepts_images(&quote));
+    quote.setup.gpus[1].args = strings(&[r#"--limit-mm-per-prompt={"image":0}"#]);
+    assert!(!accepts_images(&quote));
+    quote.setup.gpus[1].args.clear();
+    for (limit, enabled) in [
+        (r#"{"video":0,"image":2}"#, true),
+        (r#"{"image": 0}"#, false),
+        (r#"{"image":{"count":0}}"#, false),
+        ("image=0,video=1", false),
+    ] {
+        quote.setup.args = strings(&["--limit-mm-per-prompt", limit]);
+        assert_eq!(accepts_images(&quote), enabled, "{limit}");
+    }
+}
+
+#[test]
 fn args_accept_every_allowed_flag() {
     let no_value = strings(&[
         "--enable-auto-tool-choice",
@@ -403,10 +438,12 @@ fn args_accept_every_allowed_flag() {
         "--disable-custom-all-reduce",
         "--enforce-eager",
         "--async-scheduling",
+        "--language-model-only",
     ]);
     assert!(check_args(&no_value).is_ok());
 
-    let cases: [(&str, &str); 20] = [
+    let cases: [(&str, &str); 21] = [
+        ("--limit-mm-per-prompt", r#"{"image":0}"#),
         ("--tensor-parallel-size", "2"),
         ("--pipeline-parallel-size", "1"),
         ("--data-parallel-size", "1"),

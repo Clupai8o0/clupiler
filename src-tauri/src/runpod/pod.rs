@@ -1,5 +1,5 @@
 //! What runs inside a rented pod: the fixed images, start scripts and environment.
-use super::types::{GpuChoice, Setup};
+use super::types::{GpuChoice, Quote, Setup};
 
 /// Pinned by digest: a moved tag must never change what runs next to the model key.
 pub const SERVE_IMAGE: &str = "vllm/vllm-openai:v0.36.0@sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2";
@@ -50,6 +50,36 @@ pub fn served_name(setup: &Setup) -> String {
         .next()
         .unwrap_or("model")
         .to_string()
+}
+
+pub fn accepts_images(quote: &Quote) -> bool {
+    let setup = &quote.setup;
+    quote.images
+        && setup
+            .gpus
+            .get(quote.gpu_index)
+            .is_some_and(|gpu| !disables_images(&setup.args) && !disables_images(&gpu.args))
+}
+
+fn disables_images(args: &[String]) -> bool {
+    args.iter().enumerate().any(|(i, arg)| {
+        let (flag, value) = arg
+            .split_once('=')
+            .unwrap_or_else(|| (arg, args.get(i + 1).map_or("", String::as_str)));
+        match flag.replace('_', "-").as_str() {
+            "--language-model-only" => true,
+            "--limit-mm-per-prompt" => {
+                if let Ok(limits) = serde_json::from_str::<serde_json::Value>(value) {
+                    let image = &limits["image"];
+                    image == 0 || image["count"] == 0
+                } else {
+                    // Older vLLM versions use image=0,video=1.
+                    value.split(',').any(|pair| pair.trim() == "image=0")
+                }
+            }
+            _ => false,
+        }
+    })
 }
 
 pub fn model_key(setup: &Setup) -> String {
