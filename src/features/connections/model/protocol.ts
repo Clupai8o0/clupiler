@@ -78,7 +78,10 @@ export function hostStopPhrase(reason: HostStopReason): string {
 }
 
 /** The system line written into a turn the host cut short. */
-export function hostInterruptedMessage(reason: HostStopReason): string {
+export function hostInterruptedMessage(reason: HostStopReason, continues = false): string {
+  if (continues) {
+    return `Host ${hostStopPhrase(reason)}. This turn was interrupted; it continues by itself when the host is back.`;
+  }
   return `Host ${hostStopPhrase(reason)}. This turn was interrupted; inspect its work before continuing.`;
 }
 
@@ -239,6 +242,8 @@ export type HostSession = {
   blockRevisions?: Record<string, number>;
   /** A crash before acknowledgement must leave these messages for manual retry. */
   unconfirmedSteers?: string[];
+  /** A clean stop cut the turn short. The next start takes this off and continues it once. */
+  continueOnStart?: true;
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
   /** A background lead; configuration survives host restarts, credentials do not. */

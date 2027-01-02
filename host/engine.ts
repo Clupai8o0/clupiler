@@ -9,6 +9,7 @@ import {
   stopStreaming,
 } from "../src/integrations/harness/core/apply";
 import { resolveModel } from "../src/features/sessions/model/models";
+import { CONTINUE_PROMPT } from "../src/features/sessions/model/inFlight";
 import { addedAgent, isAddedHarness } from "../src/features/sessions/model/addedAgents";
 import { acpHostProvider } from "../src/integrations/harness/providers/acp/acpAdapter";
 import { MISSING_AGENT } from "./process";
@@ -429,6 +430,17 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
   const repo = checkout(own)?.root;
   // Above all checkouts it may work in each of them.
   return repo ? repo === root : root === own || root.startsWith(`${own}/`);
+}
+
+/**
+ * Whether a cut-off turn can go on by itself. Leads and their workers wait for
+ * the owner to resume the run; a compaction has no reply to go on with.
+ */
+function continuable(value: HostSession): boolean {
+  const { session } = value;
+  const prompt = session.blocks.findLast((block) => block.role === "user" && !block.draft);
+  return !!session.providerSessionId && !!prompt && !prompt.compaction && !session.usageLimit &&
+    !value.archived && !value.movedTo && !value.orchestrate && !session.orchestrationLeadId;
 }
 
 export class HostEngine {
@@ -1399,6 +1411,7 @@ export class HostEngine {
           value = {
             ...value,
             status: "running",
+            continueOnStart: undefined,
             runId,
             session: {
               ...sessionForSend,
@@ -1817,8 +1830,9 @@ export class HostEngine {
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
+          const continues = this.closing && !active.cancelled && !active.persistenceFailed && continuable(latest);
           const message = this.closing
-            ? hostInterruptedMessage(this.closeReason)
+            ? hostInterruptedMessage(this.closeReason, continues)
             : active.persistenceFailed
               ? "Session storage failed during this turn. Inspect its work before continuing."
               : active.cancelled
@@ -1834,6 +1848,7 @@ export class HostEngine {
             undefined,
             active.cancelled,
           );
+          if (continues) next.continueOnStart = true;
           // A clean turn after an error or usage limit (a retry) shows the
           // provider works again, so it releases the queue that was held.
           const queue = next.session.queuedMessages;
@@ -2005,6 +2020,27 @@ export class HostEngine {
       session.queueStopped = true;
     }
     return { ...value, status, session, unconfirmedSteers: undefined };
+  }
+
+  /**
+   * Pick up the turns a clean stop (a quit, an install, an update) cut short,
+   * as the app does for the chats it runs. Call it once the host can serve.
+   * A crash leaves no mark, so a turn that brings the host down never loops.
+   */
+  continueCutOff(): void {
+    for (const id of this.revisions.keys()) {
+      const value = this.session(id);
+      if (!value?.continueOnStart) continue;
+      // Off before the send: whatever happens next, it is tried once.
+      this.save({ ...value, continueOnStart: undefined }, { type: "continue" });
+      if (value.status !== "interrupted" || !continuable(value)) continue;
+      try {
+        this.command({ type: "send", commandId: randomUUID(), sessionId: id, text: CONTINUE_PROMPT, keepDraft: true });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.addRunLoadNotice(id, `Could not continue this turn by itself: ${reason}`);
+      }
+    }
   }
 
   async close(reason: HostStopReason = "stopped"): Promise<void> {
