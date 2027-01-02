@@ -5,9 +5,9 @@ import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
 import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES, clientHarnessNames } from "../../orchestration/model/modelRoles";
-import { supportsExactModel } from "../../sessions/model/models";
+import { chosenModelId, supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
-import { newChatRuntimeMode, newDefaultSession } from "../../sessions/model/session";
+import { newChatRuntimeMode, newDefaultSession, newSession } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
 import { markReadyStarted, readyItems } from "./readyList";
 import type { ReadyItem } from "./types";
@@ -65,7 +65,16 @@ async function withModelThatExists(item: ReadyItem): Promise<ReadyItem["launch"]
   if (usable(launch)) {
     return launch;
   }
-  const { harness, model, modelSettings } = newDefaultSession(launch.cwd);
+  let today = newDefaultSession(launch.cwd);
+  // OpenCode lists models from many companies, so only one the user picked will do.
+  if (today.harness === "opencode") {
+    const picked = chosenModelId(today.harness, launch.cwd);
+    if (!picked) {
+      throw new Error("This bug's model is gone. Pick an OpenCode model in a chat, then start this again.");
+    }
+    today = newSession(today.harness, launch.cwd, picked);
+  }
+  const { harness, model, modelSettings } = today;
   return { ...launch, harness, model, modelSettings };
 }
 

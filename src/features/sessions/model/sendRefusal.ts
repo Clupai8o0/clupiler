@@ -1,7 +1,9 @@
 import type { HarnessEvent } from "../../../integrations/harness/core/types";
+import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 import { projectName } from "../../../shared/lib/paths";
 import { isMonoSession } from "../../monos/model/mono";
 import { isAddedHarness } from "./addedAgents";
+import { isModelGone, resolveModel } from "./models";
 import { consumeOperatorCommand } from "./operatorCommand";
 import { harnessTitle, type Session, type TurnIntent } from "./session";
 
@@ -26,6 +28,14 @@ export function sendRefusal(input: {
   const { session, intent } = input;
   if (input.accountError) {
     return { type: "session.error", message: input.accountError };
+  }
+  if (isModelGone(session.harness, session.model)) {
+    // It may be back already, such as a rented model turned on again.
+    void refreshHarnessCatalogs([session.harness], { force: true });
+    return {
+      type: "session.error",
+      message: `${resolveModel(session.harness, session.model).name} is no longer in ${harnessTitle(session.harness)}'s list of models. Pick another model, then send again.`,
+    };
   }
   const submitted = intent === "build" ? "Build approved plan" : input.text;
   if (!consumeOperatorCommand(submitted).matched) {

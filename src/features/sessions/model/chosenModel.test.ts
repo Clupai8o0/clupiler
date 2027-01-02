@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   chosenModelId,
+  dropHarnessModels,
+  findModel,
   hydrateCachedCatalogs,
+  isModelGone,
+  keepModelSettings,
   loadLastUsedModel,
   resetHarnessModelOverlays,
+  resolveModel,
   saveDefaultModel,
   saveLastUsedModel,
   saveRecentModelChoice,
   setHarnessModels,
+  supportsExactModel,
 } from "./models";
 import { chatTextModel } from "../../../integrations/harness/core/textHarness";
 import { setHarnessAvailability } from "../../../integrations/harness/core/availabilityState";
@@ -99,4 +105,34 @@ it("keeps a pick beyond a list that was cut short at startup", () => {
   resetHarnessModelOverlays();
   hydrateCachedCatalogs();
   expect(chosenModelId("opencode", "/repo")).toBe("opencode:mine/late");
+});
+
+it("keeps a chat on its model and settings when that model has gone", () => {
+  const gone = "opencode:clupiler-runpod/org/off-now";
+  const kept = resolveModel("opencode", gone);
+  expect(kept).toMatchObject({ id: gone, name: "off-now", nativeId: "clupiler-runpod/org/off-now" });
+  expect(supportsExactModel("opencode", gone)).toBe(false);
+  expect(keepModelSettings(kept, { variant: "high" })).toEqual({ variant: "high" });
+  // Written without the agent's name, also with a colon in the model's own.
+  expect(resolveModel("opencode", "local/Qwen:free")).toMatchObject({ id: "opencode:local/Qwen:free", nativeId: "local/Qwen:free" });
+  expect(resolveModel("opencode", "mine/used").id).toBe("opencode:mine/used");
+  setHarnessModels("opencode", [model("paid/other")]);
+  expect(resolveModel("opencode", "local/custom:paid/other").id).toBe("opencode:local/custom:paid/other");
+  // A longer name that starts the same is still another model.
+  expect(resolveModel("opencode", "opencode:mine/def").id).toBe("opencode:mine/def");
+});
+
+it("doesn't call a model gone after a provider left a list that was cut short", () => {
+  const long = [model("lab/one"), ...Array.from({ length: MAX_MODELS }, (_, i) => model(`many/${i}`)), model("mine/late")];
+  saveCatalog("opencode", long);
+  resetHarnessModelOverlays();
+  hydrateCachedCatalogs();
+  dropHarnessModels("opencode", (item) => item.id.startsWith("opencode:lab/"));
+  expect(findModel("opencode:lab/one")).toBeUndefined();
+  expect(isModelGone("opencode", "opencode:mine/late")).toBe(false);
+  // The whole list, read again, can tell.
+  setHarnessModels("opencode", long);
+  dropHarnessModels("opencode", (item) => item.id.startsWith("opencode:many/"));
+  expect(isModelGone("opencode", "opencode:mine/late")).toBe(false);
+  expect(isModelGone("opencode", "opencode:many/3")).toBe(true);
 });

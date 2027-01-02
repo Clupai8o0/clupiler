@@ -293,6 +293,8 @@ const EMPTY_MODELS: AgentModel[] = [];
 
 let overlays: Partial<Record<HarnessId, AgentModel[]>> = {};
 let overlayDefaults: Partial<Record<HarnessId, string>> = {};
+/** Lists read from the agent itself since the app started, saved or not. */
+const discovered = new Set<HarnessId>();
 let catalogVersion = 0;
 const listeners = new Set<() => void>();
 
@@ -320,16 +322,40 @@ export function getModelSnapshot(): number {
 
 export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
   applyHarnessModels(harness, models);
-  if (models.length > 0) saveCatalog(harness, models);
+  if (models.length > 0) {
+    discovered.add(harness);
+    saveCatalog(harness, models);
+  }
 }
 
 /** For when the last model is known to be gone. An empty discovery is ignored instead, since it can be a failed look. */
 export function clearHarnessModels(harness: HarnessId) {
   const { [harness]: _gone, ...defaults } = overlayDefaults;
+  discovered.add(harness);
   overlays = { ...overlays, [harness]: [] };
   overlayDefaults = defaults;
   saveCatalog(harness, []);
   emit();
+}
+
+/** Take models out of a list. A cut-short or old list stays one that still has to be read again. */
+export function dropHarnessModels(harness: HarnessId, gone: (model: AgentModel) => boolean) {
+  const left = modelsFor(harness).filter((model) => !gone(model));
+  if (!hasFullCatalog(harness)) {
+    if (left.length > 0) {
+      applyHarnessModels(harness, left);
+    } else {
+      const { [harness]: _gone, ...defaults } = overlayDefaults;
+      overlays = { ...overlays, [harness]: [] };
+      overlayDefaults = defaults;
+      emit();
+    }
+    saveCatalog(harness, left, 0);
+  } else if (left.length > 0) {
+    setHarnessModels(harness, left);
+  } else {
+    clearHarnessModels(harness);
+  }
 }
 
 /** Install a cached or forwarded list without recording a new CLI discovery. */
@@ -356,6 +382,7 @@ export function hasLiveCatalog(harness: HarnessId): boolean {
 
 /** Test seam. */
 export function resetHarnessModelOverlays() {
+  discovered.clear();
   overlays = {};
   overlayDefaults = {};
   emit();
@@ -441,9 +468,28 @@ export function supportsExactModel(harness: HarnessId, id: string): boolean {
   );
 }
 
+/** Whether the list is all there is. One restored at startup can be cut short or old. */
+function hasFullCatalog(harness: HarnessId): boolean {
+  const count = modelsFor(harness).length;
+  return hasLiveCatalog(harness) &&
+    (discovered.has(harness) || count > MAX_MODELS || catalogFresh(harness));
+}
+
+/** An OpenCode model that is no longer offered, such as a rented one turned off. */
+export function isModelGone(harness: HarnessId, id: string): boolean {
+  return harness === "opencode" &&
+    id.includes("/") &&
+    hasFullCatalog(harness) &&
+    !findModel(resolveModel(harness, id).id);
+}
+
 export function resolveModel(harness: HarnessId, id?: string): AgentModel {
   const available = modelsFor(harness);
   if (id) {
+    // An OpenCode id can come without `opencode:`, and a model's own name can hold a colon.
+    if (harness === "opencode" && /^[^:/]+\//.test(id.trim())) {
+      id = `opencode:${id.trim()}`;
+    }
     const exact = findModel(id);
     if (exact && exact.harness === harness) return exact;
     const slug = nativeIdFrom(id);
@@ -451,6 +497,11 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
       (model) => (model.nativeId ?? nativeIdFrom(model.id)) === slug,
     );
     if (byNative) return byNative;
+    // OpenCode lists models from many companies. Keep one that has gone, so its
+    // chat asks for another instead of moving to some other company's model.
+    if (harness === "opencode" && slug.includes("/")) {
+      return { id: `opencode:${slug}`, harness, name: slug.slice(slug.lastIndexOf("/") + 1), nativeId: slug };
+    }
     // Keep moving Claude aliases as aliases until the CLI advertises them.
     if (harness === "claude" && CLAUDE_ALIAS.test(slug)) {
       return {
@@ -655,7 +706,12 @@ export function keepModelSettings(
 ): Record<string, string> {
   // Without the live catalog the bundled model lists no settings: checking
   // against it would drop the chosen effort (the effort-meter smoke).
-  if (modelsFor(model.harness).length === 0 || !hasLiveCatalog(model.harness))
+  // An OpenCode model missing from the list lists none either, and may come back.
+  if (
+    modelsFor(model.harness).length === 0 ||
+    !hasLiveCatalog(model.harness) ||
+    (model.harness === "opencode" && !findModel(model.id))
+  )
     return { ...current };
   const next: Record<string, string> = {};
   const known = new Map((model.settings ?? []).map((s) => [s.id, s]));
@@ -994,8 +1050,7 @@ export function chosenModelId(harness: HarnessId, cwd?: string): string | undefi
     loadDefaultModels()[harness],
     last?.harness === harness ? last.model : undefined,
   ].filter((model): model is string => Boolean(model?.trim()));
-  // A list restored at startup can be cut short, so it can't rule a pick out.
-  return hasLiveCatalog(harness) && (modelsFor(harness).length > MAX_MODELS || catalogFresh(harness))
+  return hasFullCatalog(harness)
     ? picks.find((model) => supportsExactModel(harness, model))
     : picks[0];
 }
