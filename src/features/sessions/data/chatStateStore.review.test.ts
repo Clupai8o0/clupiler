@@ -1,0 +1,184 @@
+// A chat's review notes are saved in its draft row, beside what is typed.
+// They must never cost the person their typed text, and typed text must never cost them a note.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as ownership from "../owner/chatOwnership";
+import { MAX_NOTES, type ReviewNoteWhere } from "../../reviewNotes/model/reviewNotes";
+import { addTrayNote, subscribeReview, trayNotes } from "../../reviewNotes/model/noteTray";
+import {
+  getComposerDraft,
+  moveComposerDraft,
+  resetComposerDrafts,
+  setComposerDraft,
+} from "../model/draftCache";
+import {
+  flushChatState,
+  refreshSavedChatState,
+  resetSavedChatState,
+  savedDraftRevision,
+  setChatStateBackend,
+  typedInThisWindow,
+  type ChatStateBackend,
+  type SavedDraftRow,
+} from "./chatStateStore";
+import { MAX_SAVED_NOTES, mergeReviews } from "./reviewMerge";
+
+/** Chats another window runs; this window only shows them. */
+const watched = new Set<string>();
+
+vi.mock("../owner/chatOwnership", async (original) => ({
+  ...await original<typeof ownership>(),
+  viewsChat: (id: string) => watched.has(id),
+  runsChat: (id: string) => !watched.has(id),
+}));
+
+const page: ReviewNoteWhere = { kind: "preview", path: "report.html" };
+const fits = () => true;
+const note = (id: string, at: number, body = id) => ({ id, where: page, body, at });
+const saved = (...notes: ReturnType<typeof note>[]) => JSON.stringify({ notes });
+const bodies = (chat: string) => trayNotes(chat).map((each) => each.body).sort();
+
+let rows: Map<string, SavedDraftRow>;
+
+beforeEach(() => {
+  watched.clear();
+  resetComposerDrafts();
+  resetSavedChatState();
+  rows = new Map();
+  const backend: ChatStateBackend = {
+    loadAll: async () => ({ runtimes: {}, drafts: Object.fromEntries(rows) }),
+    loadOne: async (key) => (rows.has(key) ? { draft: rows.get(key)! } : {}),
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async (key, text, attachmentsJson, stash, review) => {
+      rows.set(key, { text, attachmentsJson, stash, review });
+    },
+    removeDraft: async (key) => {
+      rows.delete(key);
+    },
+    storeAttachment: async (key, name) => `/data/chat-attachments/${key}/${name}`,
+  };
+  setChatStateBackend(backend);
+});
+
+describe("notes and typed text in one row", () => {
+  it("does not count a new note as typing", () => {
+    setComposerDraft("s1", "typed");
+    const before = savedDraftRevision("s1");
+    addTrayNote("s1", page, "a note");
+    expect(savedDraftRevision("s1")).toBe(before);
+
+    setComposerDraft("s1", "typed more");
+    expect(savedDraftRevision("s1")).not.toBe(before);
+  });
+
+  it("moves notes alone without touching what is typed in the other chat", async () => {
+    addTrayNote("s1", page, "from the first chat");
+    setComposerDraft("s2", "typed in the second");
+    moveComposerDraft("s1", "s2");
+    await flushChatState();
+    expect(getComposerDraft("s2")).toBe("typed in the second");
+    expect(bodies("s2")).toEqual(["from the first chat"]);
+    expect(rows.has("s1")).toBe(false);
+    expect(rows.get("s2")?.text).toBe("typed in the second");
+  });
+
+  it("moves typed text over the other chat's text, as before, and keeps both chats' notes", async () => {
+    setComposerDraft("s1", "moving");
+    addTrayNote("s1", page, "first");
+    setComposerDraft("s2", "replaced");
+    addTrayNote("s2", page, "second");
+    moveComposerDraft("s1", "s2");
+    await flushChatState();
+    expect(getComposerDraft("s2")).toBe("moving");
+    expect(bodies("s2")).toEqual(["first", "second"]);
+  });
+});
+
+describe("a chat another window runs", () => {
+  it("keeps notes made here in this window, and writes nothing", async () => {
+    rows.set("s1", { text: "theirs", attachmentsJson: "[]", review: saved(note("n1", 1, "owner's")) });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+
+    addTrayNote("s1", page, "made here");
+    await flushChatState();
+    expect(bodies("s1")).toEqual(["made here"]);
+    expect(typedInThisWindow("s1")).toBe(true);
+    expect(rows.get("s1")?.review).toBe(saved(note("n1", 1, "owner's")));
+  });
+
+  it("joins the notes made here with the owner's once the chat is this window's", async () => {
+    rows.set("s1", { text: "theirs", attachmentsJson: "[]", review: saved(note("n1", 1, "owner's")) });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+    addTrayNote("s1", page, "made here");
+
+    watched.delete("s1");
+    expect(bodies("s1")).toEqual(["made here", "owner's"]);
+    await flushChatState();
+    expect(getComposerDraft("s1")).toBe("theirs");
+    expect(JSON.parse(rows.get("s1")!.review!).notes).toHaveLength(2);
+  });
+
+  it("does not call a listener from inside a read", async () => {
+    rows.set("s1", { text: "", attachmentsJson: "[]", review: saved(note("n1", 1)) });
+    await refreshSavedChatState("s1");
+    watched.add("s1");
+    addTrayNote("s1", page, "made here");
+    const told = vi.fn();
+    const stop = subscribeReview("s1", told);
+
+    watched.delete("s1");
+    trayNotes("s1");
+    expect(told).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(told).toHaveBeenCalledOnce();
+    stop();
+  });
+});
+
+describe("joining two saved trays", () => {
+  it("has the same note limit as the tray", () => {
+    expect(MAX_SAVED_NOTES).toBe(MAX_NOTES);
+  });
+
+  it("is the other one when one is missing or both are the same", () => {
+    const one = saved(note("a", 1));
+    expect(mergeReviews(one, undefined, fits)).toBe(one);
+    expect(mergeReviews(undefined, one, fits)).toBe(one);
+    expect(mergeReviews(one, one, fits)).toBe(one);
+    expect(mergeReviews(undefined, undefined, fits)).toBeUndefined();
+  });
+
+  it("keeps one note per id, mine where both have it, oldest first", () => {
+    const mine = saved(note("b", 2, "mine"), note("c", 3));
+    const theirs = saved(note("a", 1), note("b", 2, "theirs"));
+    expect(JSON.parse(mergeReviews(mine, theirs, fits)!).notes).toEqual([
+      note("a", 1), note("b", 2, "mine"), note("c", 3),
+    ]);
+  });
+
+  it("joins viewed ticks, mine where both ticked a file", () => {
+    const mine = JSON.stringify({ viewed: { "a.ts": "new", "b.ts": "1" } });
+    const theirs = JSON.stringify({ viewed: { "a.ts": "old", "c.ts": "2" } });
+    expect(JSON.parse(mergeReviews(mine, theirs, fits)!)).toEqual({
+      viewed: { "a.ts": "new", "b.ts": "1", "c.ts": "2" },
+    });
+  });
+
+  it("drops the oldest notes past the limit, and more of them until the text fits", () => {
+    const many = (from: number) =>
+      saved(...Array.from({ length: MAX_SAVED_NOTES }, (_, index) => note(`n${from + index}`, from + index)));
+    const joined = JSON.parse(mergeReviews(many(MAX_SAVED_NOTES), many(0), fits)!).notes;
+    expect(joined).toHaveLength(MAX_SAVED_NOTES);
+    expect(joined[0].id).toBe(`n${MAX_SAVED_NOTES}`);
+
+    const small = JSON.parse(mergeReviews(saved(note("b", 2)), saved(note("a", 1)), (text) => text.length < 90)!);
+    expect(small.notes).toEqual([note("b", 2)]);
+  });
+
+  it("keeps mine when the other cannot be read", () => {
+    const mine = saved(note("a", 1));
+    expect(JSON.parse(mergeReviews(mine, "{not json", fits)!).notes).toEqual([note("a", 1)]);
+  });
+});

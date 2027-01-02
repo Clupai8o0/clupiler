@@ -694,11 +694,6 @@ export function runsChat(chatId: string): boolean {
   return known.has(chatId) && !viewed.has(chatId);
 }
 
-/** A quit can try to save before the opener has taken the move. */
-export function needsMovedChatRead(chatId: string): boolean {
-  return movedHere.has(chatId) || movedUnread.has(chatId);
-}
-
 /**
  * Whether another window ran this chat since this one last did. Asked by
  * whoever is about to read the chat here, after claiming it: a yes means the

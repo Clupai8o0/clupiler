@@ -1,8 +1,8 @@
 import { report } from "../../../platform/errors/report";
-import { mergeReviews } from "../../reviewNotes/model/noteTray";
 import type { Attachment, QueuedMessage } from "../model/session";
 import type { PersistedRuntime } from "../runtime/runtimeTypes";
-import { adoptsChat, needsMovedChatRead, runsChat, viewsChat } from "../owner/chatOwnership";
+import { runsChat, viewsChat } from "../owner/chatOwnership";
+import { mergeReviews } from "./reviewMerge";
 
 export const DRAFT_SAVE_MS = 300;
 /** A write that failed is tried again after this long, then after twice as long each time. */
@@ -52,6 +52,7 @@ function checkKey(key: string): void {
   }
 }
 
+/** `review` is the chat's review notes and viewed ticks, as the notes tray wrote them. */
 export type SavedDraft = { text: string; attachments: Attachment[]; stash?: string; review?: string };
 export type SavedDraftRow = { text: string; attachmentsJson: string; stash?: string; review?: string };
 
@@ -71,21 +72,16 @@ let backend: ChatStateBackend | undefined;
 
 const runtimeMemory = new Map<string, PersistedRuntime>();
 const draftMemory = new Map<string, SavedDraft>();
-/** A viewer's draft stays local until takeover. The base is the owner's
- * review as it was when the viewer edited it. */
-type ViewerDraft = {
-  draft: SavedDraft;
-  base?: string;
-  overflow?: boolean;
-};
-const viewerDrafts = new Map<string, ViewerDraft>();
-// A first local edit can arrive while the previous owner's row is in flight.
-const takeoverReads = new Map<string, Promise<boolean> | undefined>();
-const reviewListeners = new Map<string, Set<() => void>>();
+/** What is typed into a chat another window runs. It stays in this window:
+ * the saved text is that window's. */
+const viewerDrafts = new Map<string, SavedDraft>();
 const attachmentPaths = new Map<string, Map<string, string>>();
 const lsRemoveAfterWrite = new Map<string, string>();
 /** Counts this window's changes per table and chat, so a slow re-read cannot undo one. */
 const changes = new Map<string, number>();
+/** How many of a chat's draft changes were to its review notes alone. */
+const reviewOnlyChanges = new Map<string, number>();
+const reviewListeners = new Map<string, Set<() => void>>();
 
 function changeCount(table: { label: string }, key: string): number {
   return changes.get(`${table.label}:${key}`) ?? 0;
@@ -336,18 +332,14 @@ const draftTable: Table<SavedDraft> = {
     if (!draftTextFits(draft.text) || !draftTextFits(draft.stash ?? "")) {
       throw new Unsavable("Typed text is too long to save.");
     }
-    if (draft.review && !draftTextFits(draft.review)) {
-      throw new Unsavable("Chat review is too large to save.");
+    if (!draftTextFits(draft.review ?? "")) {
+      throw new Unsavable("The review notes are too long to save.");
     }
     const loss: Loss = { partial: false };
     const row = await serializeDraft(key, draft, loss);
-    if (row.review) {
-      await backend!.setDraft(key, row.text, row.attachmentsJson, row.stash, row.review);
-    } else if (row.stash) {
-      await backend!.setDraft(key, row.text, row.attachmentsJson, row.stash);
-    } else {
-      await backend!.setDraft(key, row.text, row.attachmentsJson);
-    }
+    if (row.review) await backend!.setDraft(key, row.text, row.attachmentsJson, row.stash, row.review);
+    else if (row.stash) await backend!.setDraft(key, row.text, row.attachmentsJson, row.stash);
+    else await backend!.setDraft(key, row.text, row.attachmentsJson);
     return loss.partial ? draftRowText(row) : undefined;
   },
   async remove(key) {
@@ -401,9 +393,13 @@ function parseRuntime(key: string, raw: string): PersistedRuntime | undefined {
 }
 
 function parseDraftRow(row: SavedDraftRow): SavedDraft {
-  const { attachmentsJson, ...draft } = row;
+  const draft = {
+    text: row.text,
+    ...(row.stash ? { stash: row.stash } : {}),
+    ...(row.review ? { review: row.review } : {}),
+  };
   try {
-    const attachments = JSON.parse(attachmentsJson) as Attachment[];
+    const attachments = JSON.parse(row.attachmentsJson) as Attachment[];
     if (!Array.isArray(attachments)) {
       throw new Error("attachments not an array");
     }
@@ -414,8 +410,13 @@ function parseDraftRow(row: SavedDraftRow): SavedDraft {
   }
 }
 
+/** Nothing typed, held or attached: at most review notes. */
+function nothingTyped(draft: SavedDraft): boolean {
+  return !draft.text && !draft.stash && draft.attachments.length === 0;
+}
+
 function draftEmpty(draft: SavedDraft): boolean {
-  return !draft.text && !draft.stash && !draft.review && draft.attachments.length === 0;
+  return nothingTyped(draft) && !draft.review;
 }
 
 /** Set when a row is written without bytes that memory still holds. */
@@ -529,7 +530,7 @@ export async function loadSavedChatState(): Promise<void> {
     }
     for (const [key, row] of Object.entries(drafts)) {
       draftMemory.set(key, parseDraftRow(row));
-      notifyReview(key);
+      reviewChanged(key);
     }
 
     if (typeof localStorage === "undefined") {
@@ -589,19 +590,14 @@ export async function loadSavedChatState(): Promise<void> {
 export type ChatStateRefresh = {
   /** The database answered (or there is none to ask). */
   ok: boolean;
-  /** The saved draft held here was replaced by a different one. */
+  /** The typed text or files held here were replaced by different ones. */
   draftChanged: boolean;
 };
 
 function sameDraft(a: SavedDraft | undefined, b: SavedDraft | undefined): boolean {
   const ids = (draft: SavedDraft | undefined) =>
     (draft?.attachments ?? []).map((file) => file.id).join("\n");
-  return (
-    (a?.text ?? "") === (b?.text ?? "") &&
-    a?.stash === b?.stash &&
-    a?.review === b?.review &&
-    ids(a) === ids(b)
-  );
+  return (a?.text ?? "") === (b?.text ?? "") && a?.stash === b?.stash && ids(a) === ids(b);
 }
 
 /** Read one chat's rows again. Memory that is newer than the database is left alone. */
@@ -610,11 +606,6 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
   try {
     if (!backend) {
       return { ok: true, draftChanged };
-    }
-    // A cancelled write may already be on its way. The takeover read has
-    // to see the row after it lands, or the busy check would skip it.
-    if (takeoverReads.has(key) && unsaved(draftTable, key)) {
-      await chatStateSaved(key);
     }
     // What this window has not written yet is newer than the database: nothing to wait for.
     // Asked before the read: a write that lands while the read is out would
@@ -627,12 +618,7 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
     }
     const runtimeBefore = changeCount(runtimeTable, key);
     const draftBefore = changeCount(draftTable, key);
-    const read = backend.loadOne(key);
-    if (takeoverReads.has(key)) {
-      // A failure must not stop a quit from saving the other chats.
-      takeoverReads.set(key, read.then(() => true, () => false));
-    }
-    const loaded = await read;
+    const loaded = await backend.loadOne(key);
     const runtimeSame = changeCount(runtimeTable, key) === runtimeBefore;
     const draftSame = changeCount(draftTable, key) === draftBefore;
     if (
@@ -653,8 +639,7 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
       !draftBusy &&
       draftSame &&
       !ahead(draftTable, key) &&
-      // A late write can mark a row partial after takeover dropped the richer copy.
-      (!draftMemory.has(key) || !stillPartial(draftTable, key, draftRowText(loaded.draft)))
+      !stillPartial(draftTable, key, draftRowText(loaded.draft))
     ) {
       forgetPartial(draftTable, key);
       const held = draftMemory.get(key);
@@ -664,9 +649,7 @@ export async function refreshSavedChatState(key: string): Promise<ChatStateRefre
         draftMemory.delete(key);
       }
       draftChanged = !sameDraft(held, draftMemory.get(key));
-      takeoverReads.delete(key);
-      refreshViewerReview(key);
-      notifyReview(key);
+      reviewChanged(key);
     }
     return { ok: true, draftChanged };
   } catch (error) {
@@ -699,89 +682,67 @@ function normalDraft(draft: SavedDraft): SavedDraft {
   return { ...draft, attachments: stripCopyFromPath(draft.attachments) };
 }
 
-/** A send can be rejected after a different composer took over this chat. */
+/** A send can be rejected after a different composer took over this chat.
+ * A change to the review notes alone is not one: the typed text is as it was. */
 export function savedDraftRevision(key: string): number {
-  return changeCount(draftTable, key);
+  return changeCount(draftTable, key) - (reviewOnlyChanges.get(key) ?? 0);
 }
 
-/** A viewer has its own composer, but can still read the saved review. */
-function currentReview(key: string): string | undefined {
-  const local = viewerDrafts.get(key);
-  return local?.base || local?.draft.review ? local.draft.review : draftMemory.get(key)?.review;
-}
-
+/** The chat's review notes as this window holds them (its own, for a chat another window runs). */
 export function savedReview(key: string): string | undefined {
-  // A read after taking over the chat also saves what was typed here.
-  savedDraft(key);
-  return currentReview(key);
-}
-
-function keepViewerDraft(key: string, draft: SavedDraft, base?: string): void {
-  if (draftEmpty(draft) && !base) {
-    viewerDrafts.delete(key);
-  } else {
-    viewerDrafts.set(key, { draft, base });
-  }
-}
-
-function refreshViewerReview(key: string): void {
-  const local = viewerDrafts.get(key);
-  if (!local || (!local.draft.review && !local.base)) {
-    return;
-  }
-  const saved = draftMemory.get(key)?.review;
-  const review = mergeReviews(local.draft.review, saved, local.base);
-  if (review !== null) {
-    keepViewerDraft(key, { ...local.draft, review }, saved);
-  }
-}
-
-function awaitingOwnerDraft(key: string): boolean {
-  return takeoverReads.has(key) || (runsChat(key) && needsMovedChatRead(key));
+  return savedDraft(key)?.review;
 }
 
 export function saveReview(key: string, review: string | undefined): void {
-  const draft = savedDraft(key) ?? { text: "", attachments: [] };
-  const local = viewerDrafts.get(key);
-  if (viewsChat(key) || local || awaitingOwnerDraft(key)) {
-    const base = local?.base || local?.draft.review ? local.base : draftMemory.get(key)?.review;
-    keepViewerDraft(key, { ...(local?.draft ?? draft), review }, base);
-    if (local?.overflow) {
-      savedDraft(key);
-    }
-    notifyReview(key);
-  } else {
-    saveDraft(key, { ...draft, review });
+  const { review: _old, ...draft } = savedDraft(key) ?? { text: "", attachments: [] };
+  const before = changeCount(draftTable, key);
+  saveDraft(key, review ? { ...draft, review } : draft);
+  const bumps = changeCount(draftTable, key) - before;
+  if (bumps) {
+    reviewOnlyChanges.set(key, (reviewOnlyChanges.get(key) ?? 0) + bumps);
   }
 }
 
+/** Told when the chat's review notes, as this window holds them, are different ones. */
 export function subscribeDraftReview(key: string, listener: () => void): () => void {
-  let last = currentReview(key);
-  const listeners = reviewListeners.get(key) ?? new Set<() => void>();
-  const changed = () => {
-    const next = currentReview(key);
-    if (last !== next) {
+  let last = heldReview(key);
+  const told = () => {
+    const next = heldReview(key);
+    if (next !== last) {
       last = next;
       listener();
     }
   };
-  listeners.add(changed);
+  const listeners = reviewListeners.get(key) ?? new Set<() => void>();
+  listeners.add(told);
   reviewListeners.set(key, listeners);
   return () => {
-    listeners.delete(changed);
+    listeners.delete(told);
     if (!listeners.size && reviewListeners.get(key) === listeners) {
       reviewListeners.delete(key);
     }
   };
 }
 
-function notifyReview(key: string): void {
-  const listeners = reviewListeners.get(key);
-  if (!listeners) {
+/** Reading for a listener must not write, as `savedDraft` can. */
+function heldReview(key: string): string | undefined {
+  const typed = viewerDrafts.get(key);
+  return (viewsChat(key) || typed ? typed : draftMemory.get(key))?.review;
+}
+
+/** Set while a read is saving what was typed here: a read must not call a listener. */
+let reading = false;
+
+function reviewChanged(key: string): void {
+  if (!reviewListeners.has(key)) {
     return;
   }
-  for (const listener of [...listeners]) {
-    listener();
+  if (reading) {
+    queueMicrotask(() => reviewChanged(key));
+    return;
+  }
+  for (const told of [...(reviewListeners.get(key) ?? [])]) {
+    told();
   }
 }
 
@@ -789,59 +750,36 @@ export function savedDraft(key: string): SavedDraft | undefined {
   // What is typed into a chat another window runs stays in this window: the
   // saved text is that window's, and two windows writing it would each undo
   // the other.
-  const local = viewerDrafts.get(key);
-  if (viewsChat(key) || awaitingOwnerDraft(key)) {
-    return local?.draft;
-  }
-  if (!local) return draftMemory.get(key);
+  if (viewsChat(key)) return viewerDrafts.get(key);
+  const typed = viewerDrafts.get(key);
+  if (!typed) return draftMemory.get(key);
   // Closed here since it was typed: it waits, unsaved, for the chat to be
   // opened again. The saved text may be another window's to write.
-  if (!runsChat(key)) {
-    return local.draft;
-  }
-  if (local.overflow) {
-    return draftMemory.get(key);
-  }
+  if (!runsChat(key)) return typed;
   // The chat became this window's: what was typed here goes on as its text.
-  const saved = draftMemory.get(key);
-  const review = mergeReviews(local.draft.review, saved?.review, local.base);
-  const merged = bothDrafts(local.draft, saved, review === null ? saved?.review : review);
-  if (!draftTextFits(merged.text) || !draftTextFits(merged.stash ?? "")) {
-    return local.draft;
+  reading = true;
+  try {
+    saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
+  } finally {
+    reading = false;
   }
-  if (review === null) {
-    // Keep the unsaved tray accessible without holding back the composer's writes.
-    local.draft = { text: "", attachments: [], review: local.draft.review };
-    local.overflow = true;
-  } else {
-    viewerDrafts.delete(key);
-  }
-  saveDraft(key, merged);
   return draftMemory.get(key);
-}
-
-function joined(first: string, second: string): string {
-  // After a crash the new row may already include the old one.
-  if (first === second || second.startsWith(`${first}\n\n`)) {
-    return second;
-  }
-  return `${first}\n\n${second}`;
 }
 
 /** The window that ran the chat had text typed for it as well: neither is
  * dropped. What was typed here comes first, as it is what this window shows. */
-function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined, review?: string): SavedDraft {
-  if (!saved || draftEmpty(saved)) {
-    return { ...typed, review };
-  }
-  const stash = typed.stash && saved.stash
-    ? joined(typed.stash, saved.stash)
+function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined): SavedDraft {
+  if (!saved || draftEmpty(saved)) return typed;
+  const review = mergeReviews(typed.review, saved.review, draftTextFits);
+  if (nothingTyped(saved)) return withReview(typed, review);
+  const stash = typed.stash && saved.stash && typed.stash !== saved.stash
+    ? `${typed.stash}\n\n${saved.stash}`
     : typed.stash || saved.stash;
   const text =
-    !saved.text.trim()
+    !saved.text.trim() || saved.text === typed.text
       ? typed.text
       : typed.text.trim()
-        ? joined(typed.text, saved.text)
+        ? `${typed.text}\n\n${saved.text}`
         : saved.text;
   const have = new Set(typed.attachments.map((attachment) => attachment.id));
   return {
@@ -857,12 +795,13 @@ function bothDrafts(typed: SavedDraft, saved: SavedDraft | undefined, review?: s
 
 export function saveDraft(key: string, draft: SavedDraft): void {
   const normalised = normalDraft(draft);
-  const local = viewerDrafts.get(key);
-  if (viewsChat(key) || awaitingOwnerDraft(key) || (local && !local.overflow)) {
-    keepViewerDraft(key, normalised, local?.base);
-    notifyReview(key);
+  if (viewsChat(key)) {
+    if (draftEmpty(normalised)) viewerDrafts.delete(key);
+    else viewerDrafts.set(key, normalised);
+    reviewChanged(key);
     return;
   }
+  viewerDrafts.delete(key);
   if (draftEmpty(normalised)) {
     forgetDraft(key);
     return;
@@ -870,7 +809,31 @@ export function saveDraft(key: string, draft: SavedDraft): void {
   changed(draftTable, key);
   draftMemory.set(key, normalised);
   request(draftTable, key, normalised, DRAFT_SAVE_MS);
-  notifyReview(key);
+  reviewChanged(key);
+}
+
+/** What was typed here into a chat another window runs, under another key:
+ * saved if that key is this window's to save, kept in this window if not. */
+function saveTyped(key: string, typed: SavedDraft): void {
+  if (runsChat(key)) {
+    saveDraft(key, bothDrafts(typed, draftMemory.get(key)));
+    return;
+  }
+  viewerDrafts.set(key, movedOnto(typed, viewerDrafts.get(key)));
+  reviewChanged(key);
+}
+
+function withReview(draft: SavedDraft, review: string | undefined): SavedDraft {
+  const { review: _old, ...rest } = draft;
+  return review ? { ...rest, review } : rest;
+}
+
+/** A moved draft replaces what the other chat had typed, as it always has.
+ * Review notes are never replaced: both chats' notes stay. A draft that is
+ * only notes leaves the other chat's typed text alone. */
+function movedOnto(moving: SavedDraft, kept: SavedDraft | undefined): SavedDraft {
+  const review = mergeReviews(moving.review, kept?.review, draftTextFits);
+  return withReview(kept && nothingTyped(moving) ? kept : moving, review);
 }
 
 /** Whether something is typed in this window into a chat another window runs. */
@@ -879,14 +842,13 @@ export function typedInThisWindow(key: string): boolean {
 }
 
 export function forgetDraft(key: string): void {
-  takeoverReads.delete(key);
   viewerDrafts.delete(key);
   if (!viewsChat(key)) {
     changed(draftTable, key);
     draftMemory.delete(key);
     request(draftTable, key, undefined);
   }
-  notifyReview(key);
+  reviewChanged(key);
 }
 
 /**
@@ -909,11 +871,7 @@ export function dropUnsavedChatState(key: string): void {
   changed(draftTable, key);
   runtimeMemory.delete(key);
   draftMemory.delete(key);
-  // A listener can read the tray synchronously. Do not promote a viewer's
-  // draft until the previous owner's row has been read.
-  if (backend && (viewsChat(key) || runsChat(key))) {
-    takeoverReads.set(key, undefined);
-  }
+  reviewChanged(key);
 }
 
 /**
@@ -924,70 +882,48 @@ export function hasSavedChatState(key: string): boolean {
   return runtimeMemory.has(key) || draftMemory.has(key);
 }
 
-export function moveDraft(from: string, to: string, source = savedDraft(from)): boolean {
-  if (from === to) {
-    return false;
-  }
-  if (viewerDrafts.get(from)?.overflow || awaitingOwnerDraft(from) || awaitingOwnerDraft(to)) {
-    return false;
-  }
-  const local = viewsChat(from) || viewerDrafts.has(from);
-  const destination = local && !runsChat(to) ? viewerDrafts.get(to)?.draft : savedDraft(to);
-  if (source && !local && (viewsChat(to) || viewerDrafts.has(to))) {
-    // Writing a saved row into another window's chat would be refused.
-    return false;
-  }
-  const base = viewerDrafts.get(from)?.base;
-  const moving = base ? mergeReviews(source?.review, undefined, base) : source?.review;
-  const review = moving === null ? null : mergeReviews(moving, destination?.review);
-  const draft = source && bothDrafts(source, destination, review ?? undefined);
-  if (review === null || (draft && (!draftTextFits(draft.text) || !draftTextFits(draft.stash ?? "")))) {
-    report(new Error("The combined draft is too large. Both drafts were kept."), "chatState.move");
-    return false;
-  }
+export function moveDraft(from: string, to: string): void {
   changed(draftTable, from);
   changed(draftTable, to);
-  if (local) {
+  const typed = viewerDrafts.get(from);
+  if (viewsChat(from) || (typed && !runsChat(from))) {
     // Typed here into a chat another window runs: it is this window's alone
     // and moves as such. The chat's saved text is that window's and stays.
     viewerDrafts.delete(from);
-    if (draft) {
-      if (runsChat(to)) {
-        saveDraft(to, draft);
-      } else {
-        keepViewerDraft(to, draft, viewerDrafts.get(to)?.base);
-        refreshViewerReview(to);
-        notifyReview(to);
-      }
-    }
-    notifyReview(from);
-    return true;
+    if (typed) saveTyped(to, typed);
+    reviewChanged(from);
+    return;
   }
+  // Typed here before the chat became this window's: it goes on as its text.
+  if (typed) savedDraft(from);
+  const moving = draftMemory.get(from);
   draftMemory.delete(from);
-  if (!draft || draftEmpty(draft)) {
+  reviewChanged(from);
+  if (!moving || draftEmpty(moving)) {
     request(draftTable, from, undefined);
-    return true;
+    return;
   }
+  const draft = movedOnto(moving, draftMemory.get(to));
   draftMemory.set(to, draft);
+  reviewChanged(to);
   // The files stay where they were stored: the moved row still points at them.
   const paths = attachmentPaths.get(from);
   if (paths) {
-    attachmentPaths.set(to, new Map([...pathsFor(to), ...paths]));
+    attachmentPaths.set(to, new Map(paths));
     attachmentPaths.delete(from);
   }
-  if (backend) {
-    // Write the new row before removing the old one so a crash loses neither.
-    cancel(draftTable, from);
-    request(draftTable, to, draft);
-    chainOf(draftTable, to).written.push(() => {
-      if (!draftMemory.has(from)) {
-        request(draftTable, from, undefined);
-      }
-    });
+  if (!backend) {
+    return;
   }
-  notifyReview(from);
-  notifyReview(to);
-  return true;
+  // The new row is written at once and the old one goes only when it has
+  // landed: a crash in between leaves the text under one id or the other.
+  cancel(draftTable, from);
+  request(draftTable, to, draft);
+  chainOf(draftTable, to).written.push(() => {
+    if (!draftMemory.has(from)) {
+      request(draftTable, from, undefined);
+    }
+  });
 }
 
 function chainsFor(key?: string): Chain<unknown>[] {
@@ -1024,17 +960,6 @@ export async function chatStateSaved(key?: string): Promise<void> {
  * in the database afterwards.
  */
 export async function flushChatState(): Promise<void> {
-  // A quit can come before the first composer read after takeover.
-  for (const key of viewerDrafts.keys()) {
-    if (runsChat(key)) {
-      const read = takeoverReads.get(key);
-      if (read && !(await read) && takeoverReads.get(key) === read && runsChat(key)) {
-        // Retry once, like a pending write. Leave the local draft alone on failure.
-        await refreshSavedChatState(key);
-      }
-      savedDraft(key);
-    }
-  }
   for (const table of [runtimeTable, draftTable] as unknown as Table<unknown>[]) {
     for (const [key, chain] of table.chains) {
       if (chain.want && chain.timer) {
@@ -1047,15 +972,6 @@ export async function flushChatState(): Promise<void> {
   if (chainsFor().some((chain) => chain.want)) {
     throw new Error("Some chat state could not be saved.");
   }
-  if ([...viewerDrafts.values()].some((local) => local.overflow)) {
-    throw new Error("Two reviews cannot fit in one tray. Send or remove some notes before closing.");
-  }
-  if ([...viewerDrafts.keys()].some(adoptsChat)) {
-    throw new Error("A chat is moving to this window. Try again in a moment.");
-  }
-  if ([...viewerDrafts.keys()].some(runsChat)) {
-    throw new Error("The local draft could not be combined with the saved draft.");
-  }
 }
 
 export function resetSavedChatState(): void {
@@ -1063,11 +979,11 @@ export function resetSavedChatState(): void {
   runtimeMemory.clear();
   draftMemory.clear();
   viewerDrafts.clear();
-  takeoverReads.clear();
-  reviewListeners.clear();
   attachmentPaths.clear();
   lsRemoveAfterWrite.clear();
   changes.clear();
+  reviewOnlyChanges.clear();
+  reviewListeners.clear();
   gaveUp.clear();
   for (const chain of chainsFor()) {
     stopTimer(chain);
