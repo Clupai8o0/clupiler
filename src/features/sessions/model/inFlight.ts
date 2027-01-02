@@ -175,23 +175,30 @@ function replyFinished(session: Session): boolean {
   return false;
 }
 
-/** A cut-off reply, or the background work an idle chat was waiting on. */
-function interruptNote(session: Session): string {
-  if (session.busy || sessionNeedsInput(session)) return INTERRUPT_MESSAGE;
+/** The note for the work that runs now, or nothing when none does. */
+export function backgroundStoppedNote(
+  session: Pick<Session, "jobs" | "modelRuns">,
+): string | undefined {
   // An outside model usually runs inside one of the jobs: name it once.
   const names = session.jobs?.length
     ? session.jobs.map((job) => job.description)
     : liveModelRuns(session.modelRuns, Date.now()).map((run) =>
         modelRunLabel(run.route),
       );
-  if (names.length === 0) {
-    // Read back after a crash: jobs are not stored, but a finished reply is.
-    return replyFinished(session) ? `${BACKGROUND_STOPPED}.` : INTERRUPT_MESSAGE;
-  }
+  if (names.length === 0) return undefined;
   const more = names.length - NAMED_JOBS;
   return `${BACKGROUND_STOPPED}: ${names.slice(0, NAMED_JOBS).join("; ")}${
     more > 0 ? `; and ${more} more` : ""
   }.`;
+}
+
+/** A cut-off reply, or the background work an idle chat was waiting on. */
+function interruptNote(session: Session): string {
+  if (session.busy || sessionNeedsInput(session)) return INTERRUPT_MESSAGE;
+  const note = backgroundStoppedNote(session);
+  if (note) return note;
+  // Read back after a crash: jobs are not stored, but a finished reply is.
+  return replyFinished(session) ? `${BACKGROUND_STOPPED}.` : INTERRUPT_MESSAGE;
 }
 
 /** What to send when a chat picks up after a quit. */

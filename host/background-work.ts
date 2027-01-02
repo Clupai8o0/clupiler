@@ -61,6 +61,12 @@ export class BackgroundWork {
     return this.processes.get(id)?.turns.at(-1);
   }
 
+  /** A wake, or a job's question, that holds the chat's run open. */
+  holdsTurn(id: string) {
+    const process = this.processes.get(id);
+    return !!process && (process.turns.length > 0 || !!process.input);
+  }
+
   /** A background job can ask just before the turn ends. Settling would drop
    * the question and leave the job waiting, so hold the run until the answer. */
   carryRequests(id: string) {
