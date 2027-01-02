@@ -71,6 +71,16 @@ export function onTrayEmptied(listener: (chatId: string) => void): () => void {
   };
 }
 
+const added = new Set<(chatId: string, note: ReviewNote) => void>();
+
+/** Told when this window adds a note, once it is in the tray. */
+export function onNoteAdded(listener: (chatId: string, note: ReviewNote) => void): () => void {
+  added.add(listener);
+  return () => {
+    added.delete(listener);
+  };
+}
+
 /** The tray with some notes edited or taken out. */
 function keep(chatId: string, tray: SavedReview, notes: readonly ReviewNote[]): boolean {
   if (notes === tray.notes) {
@@ -100,6 +110,7 @@ export function addTrayNote(chatId: string, where: ReviewNoteWhere, body: string
   if (!made || !write(chatId, { ...tray, notes: [...tray.notes, made] })) {
     return undefined;
   }
+  added.forEach((listener) => listener(chatId, made));
   return made;
 }
 

@@ -1,7 +1,8 @@
-import { onTrayEmptied, trayNotes } from "./noteTray";
+import { onNoteAdded, onTrayEmptied, trayNotes } from "./noteTray";
 
 // Held notes are a choice for now only: a restart sends notes again.
-const held = new Set<string>();
+// The hold is on the notes that were in the tray when it was made, by id.
+const held = new Map<string, Set<string>>();
 const listeners = new Set<() => void>();
 
 export function subscribeHeld(listener: () => void): () => void {
@@ -11,29 +12,43 @@ export function subscribeHeld(listener: () => void): () => void {
   };
 }
 
+/** True while at least one of the held notes is still in the tray. Notes that
+ * went from another window leave a hold on nothing, which holds no later note. */
 export function notesHeld(chatId: string): boolean {
-  return held.has(chatId);
+  const ids = held.get(chatId);
+  return !!ids && trayNotes(chatId).some((note) => ids.has(note.id));
 }
 
 export function setNotesHeld(chatId: string, hold: boolean): void {
-  if (hold === held.has(chatId)) {
-    return;
-  }
+  const was = notesHeld(chatId);
   if (hold) {
-    if (!trayNotes(chatId).length) {
+    const notes = trayNotes(chatId);
+    if (!notes.length) {
       return;
     }
-    held.add(chatId);
+    held.set(chatId, new Set(notes.map((note) => note.id)));
+  } else if (!held.delete(chatId)) {
+    return;
+  }
+  if (was !== hold) {
+    listeners.forEach((listener) => listener());
+  }
+}
+
+// Once the last note is sent or deleted here the hold ends, so a later note
+// goes with its message. It stays while the tray is only read again, as when
+// the chat comes back from another window with the same notes.
+onTrayEmptied((chatId) => setNotesHeld(chatId, false));
+
+// A note added beside held ones is held with them. Added to a tray whose held
+// notes are gone, it ends what is left of the hold.
+onNoteAdded((chatId, note) => {
+  if (notesHeld(chatId)) {
+    held.get(chatId)?.add(note.id);
   } else {
     held.delete(chatId);
   }
-  listeners.forEach((listener) => listener());
-}
-
-// The hold is on the notes in the tray. Once the last of them is sent or
-// deleted it ends, so a later note goes with its message. It stays while the
-// tray is only read again, as when the chat comes back from another window.
-onTrayEmptied((chatId) => setNotesHeld(chatId, false));
+});
 
 export function resetHeldNotes(): void {
   held.clear();

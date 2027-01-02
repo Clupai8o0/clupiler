@@ -256,6 +256,11 @@ export function UnifiedDiffView({
     path: string;
     target: DiffCommentComposerTarget;
   } | null>(null);
+  // The box floats over the window, so it would stay up behind another tab
+  // and keep the message box from taking the keys.
+  useEffect(() => {
+    if (!isVisible) setComment(null);
+  }, [isVisible]);
   const view = (id: string) => {
     const file = byId.get(id);
     const viewed = file ? ticks.toggle(file) : undefined;

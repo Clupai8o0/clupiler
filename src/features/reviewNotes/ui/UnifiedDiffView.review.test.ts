@@ -66,7 +66,7 @@ function model(id: string, after = "beta\n") {
 const three = () => [model("a.ts"), model("a.test.ts"), model("package-lock.json")];
 const eight = () => Array.from({ length: 8 }, (_, index) => model(`f${index}.ts`));
 
-type Options = { chat?: boolean; focusPath?: string; totals?: { additions: number; deletions: number } };
+type Options = { chat?: boolean; visible?: boolean; focusPath?: string; totals?: { additions: number; deletions: number } };
 
 async function render(files: ReturnType<typeof model>[], { chat: known = true, ...props }: Options = {}) {
   const view = createElement(UnifiedDiffView, { files, ...props });
@@ -233,6 +233,14 @@ describe("a line comment", () => {
     });
     expect(find('[aria-label="Comment on line 1 (1 note)"]')).not.toBeNull();
     expect(find(".diff-review-line.has-note")).not.toBeNull();
+  });
+
+  it("closes its box when the diff is hidden, so it is not left open behind another tab", async () => {
+    await render([model("a.ts")]);
+    await click(gutter);
+    expect(find("[data-note-box]")).not.toBeNull();
+    await render([model("a.ts")], { visible: false });
+    expect(find("[data-note-box]")).toBeNull();
   });
 
   it("can still go to the message box", async () => {

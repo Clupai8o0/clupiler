@@ -242,6 +242,33 @@ describe("plan notes", () => {
     expect(wheres()).toMatchObject([{ kind: "plan", quote: "First part.\n\nSecond part." }]);
   });
 
+  it("offers a note on a selection across a code block, whose hidden label a range reads and a selection does not", async () => {
+    const { PlanNotes } = await import("./PlanNotes");
+    await render(
+      createElement(PlanNotes, {
+        markdown: "# Ship it\n\nBefore.\n\n```\nplain\n```\n\nAfter.\n",
+        children: [
+          createElement("p", { key: 1 }, "Before."),
+          createElement("pre", { key: 2 }, "plain"),
+          createElement("p", { key: 3 }, "After."),
+        ],
+      }),
+    );
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 50, 12));
+    vi.spyOn(Selection.prototype, "toString").mockReturnValue("Before.\n\nplain\nAfter.");
+    vi.spyOn(Range.prototype, "toString").mockReturnValue("Before.textplainAfter.");
+    const paragraphs = document.querySelectorAll("p");
+    const range = document.createRange();
+    range.setStart(paragraphs[0].firstChild!, 0);
+    range.setEnd(paragraphs[1].firstChild!, 6);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(find("[data-plan-note]")).not.toBeNull();
+  });
+
   it("offers nothing on a second plan card with the same words, when the selection is in the first", async () => {
     await render(
       createElement("div", null,

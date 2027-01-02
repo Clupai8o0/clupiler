@@ -51,22 +51,31 @@ export function PlanNotes({
       }
       // A triple click can end the selection at the start of what comes after
       // the plan. That picks no text out there, so it still counts.
-      const range = selection.getRangeAt(0).cloneRange();
+      const whole = selection.getRangeAt(0);
+      const range = whole.cloneRange();
       if (!inside(range.startContainer) && !inside(range.endContainer)) {
         // All of it is somewhere else, even if it reads the same as this plan.
         setPicked(null);
         return;
       }
+      // A range's text and the selection's differ inside a plan (line breaks,
+      // a code block's hidden label), so they are never compared. Only the
+      // part that lies outside the plan is read: it must hold no text.
+      const outside: Range[] = [];
       if (!inside(range.startContainer)) {
+        const before = whole.cloneRange();
+        before.setEnd(plan, 0);
+        outside.push(before);
         range.setStart(plan, 0);
       }
       if (!inside(range.endContainer)) {
+        const after = whole.cloneRange();
+        after.setStart(plan, plan.childNodes.length);
+        outside.push(after);
         range.setEnd(plan, plan.childNodes.length);
       }
-      // The two write line breaks differently, so only their letters are compared.
-      const letters = (value: string) => value.replace(/\s+/g, "");
       const text = selection.toString().trim();
-      if (!text || letters(text) !== letters(range.toString())) {
+      if (!text || outside.some((part) => part.toString().trim())) {
         setPicked(null);
         return;
       }

@@ -171,8 +171,8 @@ export function moveComposerDraft(from: string, to: string): void {
   mcpTags.delete(from);
   stashedMcpTags.delete(from);
   moveDraft(from, to);
+  setNotesHeld(from, false);
   if (held) {
-    setNotesHeld(from, false);
     setNotesHeld(to, true);
   }
   if (moved) {
