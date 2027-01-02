@@ -43,6 +43,7 @@ import {
   editQueuedMessage,
   moveQueuedMessage,
   needsOwnTurn,
+  pausedForRowErrors,
   queueEditError,
   queuedHead,
   STEER_GRACE_MS,
@@ -444,6 +445,11 @@ function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folde
 function resumable({ session, archived, movedTo, orchestrate }: HostSession): boolean {
   return !!session.providerSessionId && !session.usageLimit && !archived && !movedTo && !orchestrate &&
     !session.orchestrationLeadId;
+}
+
+/** Waiting messages that each failed on their own only wait for their fix. */
+function heldForOwner(session: Session): boolean {
+  return session.queueStatus === "paused" && !pausedForRowErrors(session);
 }
 
 /** Whether a cut-off message can. A compaction has no reply to go on with. */
@@ -1824,8 +1830,8 @@ export class HostEngine {
                 },
                 attachments: prepareAttachments(attachments),
               });
-              // Claude can report a failed turn and still end the send quietly.
-              active.delivered ||= !error;
+              // An agent can report a failed turn and still end the send quietly.
+              active.delivered ||= !error && !active.error;
             }
           }
         } catch (reason) {
@@ -1865,7 +1871,7 @@ export class HostEngine {
         this.live.delete(session.id);
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
-          const wasPaused = latest.session.queueStatus === "paused";
+          const wasPaused = heldForOwner(latest.session);
           const wake = providerStarted ? { held: wasPaused } : active.wake && { held: active.wake.held && wasPaused };
           const continues = !!active.cutShort && !active.cancelled && !active.persistenceFailed &&
             // As below: nothing goes to an agent put in this one's place.
@@ -2079,7 +2085,7 @@ export class HostEngine {
       if (!text || value.continueOnStart || value.status !== "idle" || !resumable(value) || this.ownerStopped.has(id)) return;
       this.save({
         ...value,
-        continueOnStart: this.continueMark(this.intents.get(id), { held: value.session.queueStatus === "paused" }),
+        continueOnStart: this.continueMark(this.intents.get(id), { held: heldForOwner(value.session) }),
         session: {
           ...value.session,
           blocks: [...value.session.blocks, { id: randomUUID(), role: "system", text, notice: "interrupt", streaming: false }],

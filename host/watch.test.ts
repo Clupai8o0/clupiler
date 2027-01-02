@@ -360,6 +360,14 @@ describe("sessions.watch", () => {
         expect(t.prompts()).toEqual(["Work", BACKGROUND_CONTINUE_PROMPT]);
       });
 
+      it("does not count messages that only wait for their own fix as held", async () => {
+        const t = await idle(undefined, { queueStatus: "paused",
+          queuedMessages: [{ ...waiting.queuedMessages[0], error: "Too long" }] });
+        t.watcher().turnStarted("job")(say("The build passed."));
+        await t.restart();
+        expect(t.s.store.session(t.id).continueOnStart).toEqual({ wake: { held: false } });
+      });
+
       it("leaves chats the owner stopped, wrote in, archived or that hit a limit", async () => {
         const wrote = await idle();
         const next = await wrote.restart();
@@ -422,6 +430,11 @@ describe("sessions.watch", () => {
         t.s.provider.send = async (input) => { input.onTurnResult?.({ status: "failed", error: "No write" }); };
         t.s.engine.command({ type: "send", commandId: "lost-2", sessionId: t.id, text: "Now build" });
         await vi.waitFor(() => expect(t.prompts()).toHaveLength(3));
+        await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
+        // OpenCode only says so in the chat.
+        t.s.provider.send = async (input) => { input.onEvent({ type: "session.error", message: "No write" }); };
+        t.s.engine.command({ type: "send", commandId: "lost-3", sessionId: t.id, text: "Now build" });
+        await vi.waitFor(() => expect(t.prompts()).toHaveLength(4));
         await vi.waitFor(() => expect(t.s.store.session(t.id).status).toBe("idle"));
         t.s.provider.send = send;
         await t.restart();
