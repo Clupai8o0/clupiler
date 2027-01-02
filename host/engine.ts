@@ -446,20 +446,14 @@ function resumable({ session, archived, movedTo, orchestrate }: HostSession): bo
     !session.orchestrationLeadId;
 }
 
-/** The last message that opened a turn, and what followed it. */
-function lastTurn({ blocks }: Session) {
-  const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
-  const after = blocks.slice(start + 1);
-  // Without any work after it, the agent may never have got the message:
-  // "continue" would then go on with the turn before, and lose this one.
-  const begun = start >= 0 && after.some((block) => block.role !== "user" && block.role !== "system");
-  return { prompt: blocks[start] as Session["blocks"][number] | undefined, after, begun };
-}
-
 /** Whether a cut-off message can. A compaction has no reply to go on with. */
 function continuable(value: HostSession): boolean {
-  const { prompt, begun } = lastTurn(value.session);
-  return begun && !prompt?.compaction && resumable(value);
+  const { blocks } = value.session;
+  const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft && block.sentAt == null);
+  // Without any work after it, the agent may never have got the message:
+  // "continue" would then go on with the turn before, and lose this one.
+  const begun = start >= 0 && blocks.slice(start + 1).some((block) => block.role !== "user" && block.role !== "system");
+  return begun && !blocks[start].compaction && resumable(value);
 }
 
 export class HostEngine {
@@ -472,6 +466,8 @@ export class HostEngine {
   /** Steps that run now and are in no chat's way, such as a push. */
   private steps = 0;
   private running = new Map<string, ActiveTurn>();
+  /** Stopped by the owner since its last message. An outside model's report can outlive that. */
+  private ownerStopped = new Set<string>();
   /** What the last message each agent got asked for. Its jobs, and the turns they wake, go on under it. */
   private intents = new Map<string, "default" | "plan" | "build">();
   private readonly agentProviders = new Map<string, HostProvider>();
@@ -651,11 +647,7 @@ export class HostEngine {
       return;
     }
     const active = this.running.get(id);
-    // Outside models it ran stop with it, so their reports are over too.
-    if (this.reports.has(id)) {
-      this.clearReports(id);
-      this.backgroundChanged(id);
-    }
+    this.ownerStopped.add(id);
     if (value.status === "running" && value.runId) {
       this.command({ type: "cancel", commandId: randomUUID(), sessionId: id, runId: value.runId });
       if (active) {
@@ -996,6 +988,7 @@ export class HostEngine {
     this.work.release(id);
     this.control.grants.revoke(id);
     this.intents.delete(id);
+    this.ownerStopped.delete(id);
     this.revisions.delete(id);
     this.pendingBindings.delete(id);
     this.push.changed(id);
@@ -1512,6 +1505,7 @@ export class HostEngine {
             effect = () => {
               const active = this.running.get(command.sessionId);
               if (active) active.cancelled = true;
+              this.ownerStopped.add(command.sessionId);
               if (!this.control.completions.has(command.sessionId)) {
                 this.control.pauseLead(command.sessionId, "The lead was stopped. Send a new turn to resume its retained workers.");
               }
@@ -1826,7 +1820,8 @@ export class HostEngine {
                   active.acceptingSteers = true;
                 },
                 onTurnResult: result => {
-                  active.accepted = true;
+                  // A failed write also ends the turn, with the message unsent.
+                  if (result.status === "completed") active.accepted = true;
                   onTurnResult(result);
                 },
                 attachments: prepareAttachments(attachments),
@@ -1843,6 +1838,7 @@ export class HostEngine {
           if (intent) this.intents.set(session.id, intent);
           else this.intents.delete(session.id);
         }
+        if (typeof prompt === "string" && active.accepted && !active.cancelled) this.ownerStopped.delete(session.id);
         // Stay running (also for stop, retire and delete) until no answer can
         // change the queue. Only the end of a turn starts the grace period.
         await this.finishSteers(active);
@@ -2080,9 +2076,7 @@ export class HostEngine {
   /** An idle chat loses its jobs with the host. Say so, and have the next start pick them up. */
   private markBackgroundStopped(id: string, text: string): void {
     const value = this.store.session(id);
-    // After a stop by the owner only an outside model's report can still be here.
-    const stopped = lastTurn(value.session).after.some((block) => block.role === "system" && block.notice === "interrupt");
-    if (value.status !== "idle" || !resumable(value) || stopped) return;
+    if (value.status !== "idle" || !resumable(value) || this.ownerStopped.has(id)) return;
     this.save({
       ...value,
       continueOnStart: this.continueMark(id, { held: value.session.queueStatus === "paused" }),
@@ -2161,14 +2155,18 @@ export class HostEngine {
     const copies = this.sources.stopAll();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
+    // Its turn may never end. It must not keep the others from being saved; the
+    // next start marks it as interrupted.
+    const unstopped = new Set<string>();
     await Promise.all(
       [...this.live].map(([id, live]) =>
-        // One that will not stop must not keep the others from being saved.
-        this.stopProvider(id, live.provider).catch((error) =>
-          console.error("Could not stop a provider:", error instanceof Error ? error.message : error)),
+        this.stopProvider(id, live.provider).catch((error) => {
+          unstopped.add(id);
+          console.error("Could not stop a provider:", error instanceof Error ? error.message : error);
+        }),
       ),
     );
-    await Promise.all([...this.running.values()].map((active) => active.done));
+    await Promise.all([...this.running].map(([id, active]) => unstopped.has(id) ? undefined : active.done));
     // A job that asks something during the stop is already let go here, so add those with a note.
     const activeWork = new Set([...this.work.ids, ...this.reports.keys(), ...stoppedNotes.keys()]);
     await this.work.close();

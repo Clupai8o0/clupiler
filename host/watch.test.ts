@@ -441,6 +441,21 @@ describe("sessions.watch", () => {
         expect(idled.prompts()).toEqual(["Work"]);
       });
 
+      it("still picks up idle chats when another agent will not stop", async () => {
+        const t = await idle();
+        const other = t.s.create("busy");
+        t.s.engine.command({ type: "send", commandId: "busy-send", sessionId: other, text: "Busy" });
+        await vi.waitFor(() => expect(t.s.turn().text).toContain("Busy"));
+        const stop = t.s.provider.stop;
+        t.s.provider.stop = async (id) => { if (id === other) throw new Error("stuck"); };
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        await t.s.engine.close();
+        vi.restoreAllMocks();
+        t.s.provider.stop = stop;
+        expect(t.s.store.session(t.id).continueOnStart).toEqual({ wake: { held: false } });
+        t.s.finish();
+      });
+
       it("leaves a failed message that only a woken turn kept open", async () => {
         const t = await idle();
         t.s.provider.send = async () => { throw new Error("Could not start"); };
