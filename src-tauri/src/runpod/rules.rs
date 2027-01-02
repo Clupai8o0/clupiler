@@ -1083,8 +1083,12 @@ pub fn apply_extend(
     if run.phase.over() {
         return Err("This run is already over.".into());
     }
-    if matches!(run.phase, Phase::Stopping | Phase::Queued) || run.stop_wanted.is_some() {
+    if run.phase == Phase::Stopping || run.stop_wanted.is_some() {
         return Err("It is turning off".into());
+    }
+    // The time is counted anew once there is a GPU, so more of it would be lost.
+    if matches!(run.phase, Phase::NoStock | Phase::Queued) {
+        return Err("It has no GPU yet. Add time once it has one.".into());
     }
     check_run_amounts(run)?;
     if !limit_usd.is_finite() {

@@ -1060,16 +1060,20 @@ pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> 
             nothing_loose(service)?;
         }
         let _reading = guard(&service.balance_reads);
+        let other = old.as_ref() != Some(&key);
+        if other {
+            // The budget was a yes for the key it was set with. Gone before the new key is
+            // saved, so a crash in between can't leave the two together.
+            service.shared.change(|store| {
+                store.clear_budget();
+                Ok(())
+            })?;
+        }
         service.secrets.set(ACCOUNT_KEY, &key)?;
         // Held over the change, so no snapshot shows one account with the other's balance.
         let mut seen = guard(&service.seen);
-        let other = old.as_ref() != Some(&key);
         let saved = service.shared.change(|store| {
             store.change_account(Some(account));
-            // The budget was a yes for the key it was set with.
-            if other {
-                store.clear_budget();
-            }
             Ok(())
         });
         if let Err(error) = saved {

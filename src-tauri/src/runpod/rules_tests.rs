@@ -1427,7 +1427,13 @@ fn apply_extend_adds_time_and_raises_limit() {
 
 #[test]
 fn apply_extend_refuses_after_the_end_and_bad_limits() {
-    for phase in [Phase::Stopped, Phase::Failed] {
+    for phase in [
+        Phase::Stopped,
+        Phase::Failed,
+        Phase::Stopping,
+        Phase::NoStock,
+        Phase::Queued,
+    ] {
         let run = run_with_phase(phase);
         assert!(apply_extend(&run, 30, 20.0, 1000).is_err());
     }
