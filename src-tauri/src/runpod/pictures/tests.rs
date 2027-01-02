@@ -168,6 +168,7 @@ mod http {
         reject: bool,
         oversized: bool,
         lost: bool,
+        trouble: u8,
         cut: bool,
     }
 
@@ -197,15 +198,17 @@ mod http {
             let mut status = "200 OK";
             let value = match path {
                 "/system_stats" => json!({}),
+                "/queue" if self.trouble > 0 => {
+                    self.trouble -= 1;
+                    status = "500 Internal Server Error";
+                    json!({})
+                }
                 "/queue" => self.queue.clone(),
                 "/history?max_items=1" => self.history.clone(),
                 "/prompt" => {
                     assert!(head.starts_with("POST "));
                     self.posted = serde_json::from_slice(&body).unwrap();
                     if self.lost {
-                        let images = self.history["p"].take();
-                        self.history = json!({});
-                        self.history[self.posted["prompt_id"].as_str().unwrap()] = images;
                         if self.cut {
                             let _ =
                                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{");
@@ -217,10 +220,18 @@ mod http {
                         json!({"error":{"message":"invalid prompt"},
                             "node_errors":{"2":{"errors":[{"message":"Missing encoder","details":"é".repeat(500)}]}}})
                     } else {
-                        json!({"prompt_id":"p"})
+                        json!({"prompt_id": self.posted["prompt_id"]})
                     }
                 }
-                _ if path.starts_with("/history/") => self.history.clone(),
+                _ if path.starts_with("/history/") => {
+                    // "p" stands for the one that was asked for.
+                    let id = path.trim_start_matches("/history/");
+                    let mut history = self.history.clone();
+                    if self.posted["prompt_id"] == id && !history["p"].is_null() {
+                        history[id] = history["p"].take();
+                    }
+                    history
+                }
                 _ if path.starts_with("/view?") => {
                     assert!(path.contains("filename=bird.png") && path.contains("type=output"));
                     let size = if self.oversized {
@@ -444,6 +455,23 @@ mod http {
                 assert_eq!(hits.iter().filter(|p| *p == "/prompt").count(), 1);
             });
         }
+    }
+
+    #[test]
+    fn trouble_inside_comfyui_does_not_lose_the_picture() {
+        with_server(|service, fake, root| {
+            let jobs = &service.pictures;
+            let pictures = std::mem::take(&mut guard(fake).history);
+            guard(fake).history = json!({});
+            guard(fake).trouble = 1;
+            let input = request(json!({"prompt":"a bird"}));
+            let answer = jobs.submit(service, "one", input, root).unwrap();
+            assert_eq!(answer.state, State::Queued);
+            assert!(answer.why.unwrap().contains("500"));
+            guard(fake).history = pictures;
+            let answer = jobs.result(service, "one", &answer.job).unwrap();
+            assert_eq!(answer.state, State::Done, "{answer:?}");
+        });
     }
 
     #[test]
