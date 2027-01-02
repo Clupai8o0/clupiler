@@ -132,7 +132,7 @@ pub struct ModelFacts {
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
     pub id: String,
-    /// The chat that asked, or None for the Runpod page.
+    /// The chat that asked, or None for a card made by an older build.
     #[serde(default)]
     pub chat: Option<String>,
     pub made_at: i64,

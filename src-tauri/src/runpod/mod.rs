@@ -988,81 +988,98 @@ pub async fn runpod_picture_result(
 #[tauri::command]
 pub async fn runpod_save_key(app: AppHandle, key: String) -> Result<(), String> {
     blocking(app, move |service| {
-        let _one = guard(&service.clicks);
-        let key = key.trim().to_string();
-        let plain = key.len() >= 12
-            && key.len() <= 200
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-        if !plain {
-            return Err("That does not look like a Runpod key. It starts with rpa_.".into());
-        }
-        let cloud = Runpod::for_key(&key);
-        let asked = unix_now();
-        let balance = cloud.balance().map_err(text)?;
-        let account = cloud.account().map_err(|error| match error {
-            ApiError::Unauthorized(_) => {
-                "This key can't read which account it is for. Make one with full access.".into()
-            }
-            error => text(error),
-        })?;
-        let old = service.secrets.get(ACCOUNT_KEY)?;
-        // A new key may be the only way left to turn the model off, but never trade a key
-        // that works for one that may not be allowed to.
-        if let Some(old) = old.as_ref().filter(|old| **old != key) {
-            let store = service.shared.get();
-            let needed = on(&store) || loose_until(&store).is_some();
-            // One that reads but may not delete is no use either.
-            let weak = store.account == account && !guard(&service.seen).refused.is_empty();
-            if needed && !weak && !dead_key(old) {
-                return Err("Turn all runs off first, and wait until Clupiler is done cleaning up. The key it uses now still works.".into());
-            }
-        }
-        if service.shared.get().account != account {
-            no_run(
-                service,
-                "That key is for another Runpod account. Turn all runs off first.",
-            )?;
-        }
-        if service.shared.get().account != account {
-            nothing_loose(service)?;
-        }
-        let _reading = guard(&service.balance_reads);
-        let other = old.as_ref() != Some(&key);
-        if other {
-            // Revoke old grants before changing the secret, so a crash can't leave them
-            // beside the replacement key.
-            service.shared.change(|store| {
-                store.changing_key();
-                Ok(())
-            })?;
-        }
-        service.secrets.set(ACCOUNT_KEY, &key)?;
-        // Held over the change, so no snapshot shows one account with the other's balance.
-        let mut seen = guard(&service.seen);
-        let saved = service.shared.change(|store| {
-            store.key_saved(account, other);
-            Ok(())
-        });
-        if let Err(error) = saved {
-            // Never the new account's key beside the old account's list.
-            match old {
-                Some(old) => service.secrets.set(ACCOUNT_KEY, &old)?,
-                None => service.secrets.remove(ACCOUNT_KEY)?,
-            }
-            return Err(error);
-        }
-        *guard(&service.key) = Some(key);
-        seen.refused.clear();
-        seen.unknown.clear();
-        seen.unknown_at = 0;
-        seen.balance = Some((balance, asked));
-        drop(seen);
-        service.wake(true);
-        Ok(())
+        save_key(
+            service,
+            &key,
+            |cloud| {
+                let asked = unix_now();
+                let balance = cloud.balance().map_err(text)?;
+                let account = cloud.account().map_err(|error| match error {
+                    ApiError::Unauthorized(_) => {
+                        "This key can't read which account it is for. Make one with full access."
+                            .into()
+                    }
+                    error => text(error),
+                })?;
+                Ok((balance, asked, account))
+            },
+            dead_key,
+        )
     })
     .await
+}
+
+fn save_key(
+    service: &Service,
+    key: &str,
+    check: impl FnOnce(&Runpod) -> Result<(f64, i64, String), String>,
+    dead_key: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let _one = guard(&service.clicks);
+    let key = key.trim().to_string();
+    let plain = key.len() >= 12
+        && key.len() <= 200
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if !plain {
+        return Err("That does not look like a Runpod key. It starts with rpa_.".into());
+    }
+    let (balance, asked, account) = check(&Runpod::for_key(&key))?;
+    let old = service.secrets.get(ACCOUNT_KEY)?;
+    // A new key may be the only way left to turn the model off, but never trade a key
+    // that works for one that may not be allowed to.
+    if let Some(old) = old.as_ref().filter(|old| **old != key) {
+        let store = service.shared.get();
+        let needed = on(&store) || loose_until(&store).is_some();
+        // One that reads but may not delete is no use either.
+        let weak = store.account == account && !guard(&service.seen).refused.is_empty();
+        if needed && !weak && !dead_key(old) {
+            return Err("Turn all runs off first, and wait until Clupiler is done cleaning up. The key it uses now still works.".into());
+        }
+    }
+    if service.shared.get().account != account {
+        no_run(
+            service,
+            "That key is for another Runpod account. Turn all runs off first.",
+        )?;
+    }
+    if service.shared.get().account != account {
+        nothing_loose(service, &dead_key)?;
+    }
+    let _reading = guard(&service.balance_reads);
+    let other = old.as_ref() != Some(&key);
+    if other {
+        // Revoke old grants before changing the secret, so a crash can't leave them
+        // beside the replacement key.
+        service.shared.change(|store| {
+            store.changing_key();
+            Ok(())
+        })?;
+    }
+    service.secrets.set(ACCOUNT_KEY, &key)?;
+    // Held over the change, so no snapshot shows one account with the other's balance.
+    let mut seen = guard(&service.seen);
+    let saved = service.shared.change(|store| {
+        store.key_saved(account, other);
+        Ok(())
+    });
+    if let Err(error) = saved {
+        // Never the new account's key beside the old account's list.
+        match old {
+            Some(old) => service.secrets.set(ACCOUNT_KEY, &old)?,
+            None => service.secrets.remove(ACCOUNT_KEY)?,
+        }
+        return Err(error);
+    }
+    *guard(&service.key) = Some(key);
+    seen.refused.clear();
+    seen.unknown.clear();
+    seen.unknown_at = 0;
+    seen.balance = Some((balance, asked));
+    drop(seen);
+    service.wake(true);
+    Ok(())
 }
 
 /// Asking again too soon could make a second one, and both cost every month.
@@ -1098,7 +1115,7 @@ fn loose_until(store: &Store) -> Option<i64> {
 }
 
 /// The key is needed for what may still come, unless Runpod no longer takes it at all.
-fn nothing_loose(service: &Service) -> Result<(), String> {
+fn nothing_loose(service: &Service, dead_key: impl Fn(&str) -> bool) -> Result<(), String> {
     let Some(until) = loose_until(&service.shared.get()) else {
         return Ok(());
     };
@@ -1548,8 +1565,15 @@ fn agent_ask(
     volume_id: Option<&str>,
     now: impl Fn() -> i64,
 ) -> Result<ExtendAnswer, String> {
-    let _one = guard(&service.clicks);
-    if kind != AskKind::Key {
+    // Spending less never waits for a start that is checking prices, or for the Keychain.
+    // The start checks the budget and the limit again before it rents.
+    let less = match (kind, amount_usd) {
+        (AskKind::Budget, Some(amount)) => amount == 0.0,
+        (AskKind::Together, Some(amount)) => amount <= service.shared.get().together_usd,
+        _ => false,
+    };
+    let _one = (!less).then(|| guard(&service.clicks));
+    if !less && kind != AskKind::Key {
         service.saved_cloud()?;
     }
     service
@@ -1687,6 +1711,7 @@ fn answer(
     now: impl Fn() -> i64,
     key_account: impl FnOnce(&Runpod) -> Result<String, String>,
     delete_volume: impl FnOnce(&str) -> Result<(), String>,
+    dead_key: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     let _one = guard(&service.clicks);
     let clicked_at = now();
@@ -1721,7 +1746,7 @@ fn answer(
         })?;
     } else {
         store.check_forget()?;
-        nothing_loose(service)?;
+        nothing_loose(service, dead_key)?;
         let _reading = guard(&service.balance_reads);
         service.shared.get().ask(ask_id, now())?;
         let old = service.secrets.get(ACCOUNT_KEY)?;
@@ -1785,6 +1810,7 @@ pub async fn runpod_answer_ask(app: AppHandle, ask_id: String, yes: bool) -> Res
             unix_now,
             |cloud| cloud.account().map_err(text),
             |id| delete_asked_volume(service, &service.saved_cloud()?, &ask_id, id, unix_now),
+            dead_key,
         )
     })
     .await

@@ -523,7 +523,7 @@ impl Store {
 fn same_volume(own: &OwnVolume, asked: &AskVolume) -> bool {
     own.id.as_ref() == Some(&asked.id)
         && own.name == asked.name
-        && own.gb_month * f64::from(own.size_gb) == asked.month_usd
+        && cents(own.gb_month * f64::from(own.size_gb)) == cents(asked.month_usd)
         && own.models == asked.models
 }
 

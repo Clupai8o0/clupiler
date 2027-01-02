@@ -827,6 +827,7 @@ fn delete_click_checks_the_actual_key_account_and_expiry_before_sending_delete()
                     }
                 })
             },
+            |_| false,
         );
         let sent = fake
             .entries()
