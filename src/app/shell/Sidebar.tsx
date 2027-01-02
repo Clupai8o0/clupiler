@@ -196,6 +196,7 @@ import { LinkSessionWorkItemDialog } from "../../features/sessions/ui/LinkSessio
 import { hiddenSnoozeIds } from "../../features/snooze/model/snooze";
 import { runSnoozeChoice, snoozeMenuItems } from "../../features/snooze/ui/snoozeMenu";
 import { SnoozedRow } from "../../features/snooze/ui/SnoozedRow";
+import { endSnoozeOf } from "../../features/snooze/model/snoozeStore";
 import type { SessionReminder } from "../../features/sessions/model/sessionReminders";
 import { folderMenuItems } from "../../features/sessions/model/sessionMenu";
 import { SessionsEmpty } from "../../features/sessions/ui/SessionsEmpty";
@@ -1495,7 +1496,7 @@ function SidebarComponent({
     multipleMenuSessions ? undefined : sessionMenu?.sessionId,
     sleep,
   );
-  const snoozeMenu = snoozeMenuItems(reminders, menuSessionIds, !!onSetReminders, !!onCancelReminders);
+  const snoozeMenu = snoozeMenuItems(reminders, menuSessionIds, !!onSetReminders, !!onCancelReminders, (id) => !remoteProject && !isEngine(id));
   const mute = muteMenu(
     menuSessionIds,
     (id) => (remoteProject || isEngine(id) ? remoteTarget(id) : undefined),
@@ -1842,6 +1843,7 @@ function SidebarComponent({
     }
     setSelectedSessionIds(new Set());
     setDrawerOpen(false);
+    endSnoozeOf(sessionId);
     onSelectSession(sessionId);
   };
 
@@ -2836,7 +2838,6 @@ function SidebarComponent({
                                   >
                                     <SnoozedRow
                                       record={isReminders ? reminders.find((item) => item.sessionId === session.id) : undefined}
-                                      active={session.id === activeListedSessionId}
                                       onUnsnooze={onCancelReminders}
                                     >
                                       {renderSessionCard(session, true)}

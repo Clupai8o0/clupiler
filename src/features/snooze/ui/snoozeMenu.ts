@@ -86,6 +86,8 @@ export function snoozeMenuItems(
   sessionIds: readonly string[],
   canSet: boolean,
   canCancel: boolean,
+  /** False for a chat kept by the engine or another machine: it has no row here to snooze. */
+  local: (sessionId: string) => boolean = () => true,
 ): { unsnooze: ExplorerMenuItem[]; snooze: ExplorerMenuItem } {
   const times = [
     ...new Set(
@@ -108,7 +110,7 @@ export function snoozeMenuItems(
       kind: "item",
       id: "reminder",
       label: "Snooze",
-      disabled: !canSet,
+      disabled: !canSet || !sessionIds.every(local),
       submenu: snoozeChoices(),
     },
   };

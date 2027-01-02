@@ -645,13 +645,21 @@ pub fn session_delete(
 
 #[tauri::command(async)]
 pub fn session_set_archived(
+    app: AppHandle,
     store: State<'_, SessionStore>,
     session_id: String,
     archived: bool,
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
-    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
-    set_archived(&conn, &session_id, archived).map_err(|e| e.to_string())
+    {
+        let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+        set_archived(&conn, &session_id, archived).map_err(|e| e.to_string())?;
+    }
+    if archived {
+        // Its snooze went with it; windows showing it read the list again.
+        let _ = app.emit(crate::reminders::CHANGED, ());
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -673,7 +681,10 @@ pub fn session_set_muted(
 ) -> Result<(), String> {
     validate_id(&session_id, "session")?;
     let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
-    set_muted(&conn, &session_id, muted).map_err(|e| e.to_string())
+    set_muted(&conn, &session_id, muted).map_err(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => "This chat is not saved yet".to_string(),
+        other => other.to_string(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2737,6 +2748,13 @@ fn set_archived(conn: &Connection, session_id: &str, archived: bool) -> rusqlite
         "UPDATE sessions SET archived = ?1 WHERE id = ?2",
         params![if archived { 1 } else { 0 }, session_id],
     )?;
+    if archived {
+        // An archived chat must not come back from a snooze.
+        conn.execute(
+            "DELETE FROM session_reminders WHERE session_id = ?1",
+            [session_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -2749,10 +2767,14 @@ fn set_pinned(conn: &Connection, session_id: &str, pinned: bool) -> rusqlite::Re
 }
 
 fn set_muted(conn: &Connection, session_id: &str, muted: bool) -> rusqlite::Result<()> {
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE sessions SET muted = ?1 WHERE id = ?2",
         params![if muted { 1 } else { 0 }, session_id],
     )?;
+    if changed == 0 {
+        // A chat with no saved row would look muted and still ring.
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     Ok(())
 }
 
@@ -4642,6 +4664,36 @@ mod tests {
         assert!(summary.muted);
         set_muted(&conn, "s1", false).unwrap();
         assert!(!list_by_project(&conn, "/tmp/a").unwrap()[0].muted);
+    }
+
+    #[test]
+    fn archiving_a_chat_ends_its_snooze_for_good() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        upsert_session(&conn, &sample("s1", "/tmp/a", "First")).unwrap();
+        upsert_session(&conn, &sample("s2", "/tmp/a", "Second")).unwrap();
+        conn.execute(
+            "INSERT INTO session_reminders (session_id, due_at) VALUES ('s1', 500), ('s2', 500)",
+            [],
+        )
+        .unwrap();
+        set_archived(&conn, "s1", true).unwrap();
+        set_archived(&conn, "s1", false).unwrap();
+        let left: Vec<String> = conn
+            .prepare("SELECT session_id FROM session_reminders")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, vec!["s2".to_string()]);
+    }
+
+    #[test]
+    fn muting_a_chat_that_was_never_saved_is_refused() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        assert!(set_muted(&conn, "ghost", true).is_err());
     }
 
     #[test]

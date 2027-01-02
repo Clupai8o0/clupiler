@@ -6,6 +6,7 @@ import { formatSessionTitle } from "../../features/sessions/model/session";
 import { saveSidebarDensity } from "../../features/settings/model/appearance";
 import { formatReminderTime } from "../../features/sessions/model/sessionReminders";
 import { Sidebar } from "./Sidebar";
+import { onEndSnooze, publishSnoozes } from "../../features/snooze/model/snoozeStore";
 import { saveProjectRailOrder } from "../../features/projects/model/recents";
 import {
   loadSessionFolders,
@@ -1902,6 +1903,14 @@ describe("sidebar snoozed chats", () => {
       group.querySelector('button[title="Snoozed"]')!.className,
     ).not.toContain("cursor-grab");
     expect(card().querySelector('[aria-label^="Reminder:"]')).toBeNull();
+    // Picking the chat in the list ends its snooze.
+    const ended = vi.fn();
+    const stop = onEndSnooze(ended);
+    publishSnoozes(props.reminders);
+    act(() => card().click());
+    expect(ended).toHaveBeenCalledExactlyOnceWith("session-1", props.reminders[0].dueAt);
+    stop();
+    publishSnoozes([]);
     act(() =>
       card().dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),

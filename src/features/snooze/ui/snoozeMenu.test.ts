@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SnoozePicker } from "./SnoozePicker";
-import { runSnoozeChoice, SMOKE_SNOOZE_KEY, snoozeChoices } from "./snoozeMenu";
+import { runSnoozeChoice, SMOKE_SNOOZE_KEY, snoozeChoices, snoozeMenuItems } from "./snoozeMenu";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -12,6 +12,15 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const labels = () => snoozeChoices(new Date(2027, 0, 2, 10)).map((item) => item.id);
+
+describe("the Snooze entry", () => {
+  it("is off for a chat kept on another machine or by the engine, which has no snooze to save", () => {
+    const local = (id: string) => id !== "elsewhere";
+    expect(snoozeMenuItems([], ["here"], true, true, local).snooze.disabled).toBe(false);
+    expect(snoozeMenuItems([], ["elsewhere"], true, true, local).snooze.disabled).toBe(true);
+    expect(snoozeMenuItems([], ["here", "elsewhere"], true, true, local).snooze.disabled).toBe(true);
+  });
+});
 
 describe("snooze choices", () => {
   it("offers the presets and a picked time, and no short one in a normal run", () => {

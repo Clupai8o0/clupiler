@@ -72,3 +72,47 @@ it("survives a restart", async () => {
   resetMute();
   expect(isMuted("a")).toBe(true);
 });
+
+it("keeps a fresh mute when an older list read arrives after the save", async () => {
+  await setMuted("a", true, async () => {});
+  feedMuted([{ id: "a", muted: false }]);
+  expect(isMuted("a")).toBe(true);
+});
+
+it("keeps another window's fresh mute against this window's older list read", () => {
+  localStorage.setItem("monocode.mutedChats", JSON.stringify(["a"]));
+  localStorage.setItem("monocode.mutedChats.changed", JSON.stringify({ a: Date.now() }));
+  window.dispatchEvent(new StorageEvent("storage", { key: "monocode.mutedChats" }));
+  feedMuted([{ id: "a", muted: false }]);
+  expect(isMuted("a")).toBe(true);
+});
+
+it("takes the stored flag again once the change is no longer fresh", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await setMuted("a", true, async () => {});
+    vi.setSystemTime(Date.now() + 6_000);
+    feedMuted([{ id: "a", muted: false }]);
+    expect(isMuted("a")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("costs a row nothing: one storage listener for all rows, and no storage read per ask", async () => {
+  await setMuted("a", true, async () => {});
+  const listen = vi.spyOn(window, "addEventListener");
+  const get = vi.spyOn(Storage.prototype, "getItem");
+  try {
+    const stops = Array.from({ length: 50 }, () => subscribeMuted(() => {}));
+    for (let row = 0; row < 50; row++) {
+      isMuted("a");
+    }
+    expect(listen.mock.calls.filter(([type]) => type === "storage").length).toBeLessThanOrEqual(1);
+    expect(get.mock.calls.filter(([key]) => key === "monocode.mutedChats").length).toBe(0);
+    stops.forEach((stop) => stop());
+  } finally {
+    listen.mockRestore();
+    get.mockRestore();
+  }
+});

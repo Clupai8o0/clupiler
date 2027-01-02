@@ -43,3 +43,11 @@ export function onEndSnooze(next: (sessionId: string, dueAt: number) => void): (
 export function endSnooze(sessionId: string, dueAt: number): void {
   ender?.(sessionId, dueAt);
 }
+
+/** The person picked this chat in the list, which ends its snooze, due or not. */
+export function endSnoozeOf(sessionId: string): void {
+  const record = current.find((item) => item.sessionId === sessionId);
+  if (record) {
+    endSnooze(record.sessionId, record.dueAt);
+  }
+}

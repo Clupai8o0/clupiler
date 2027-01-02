@@ -5,10 +5,12 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   loadNotificationsEnabled,
   NOTIFICATIONS_CHANGE_EVENT,
+  NOTIFICATIONS_KEY,
 } from "../model/notifications";
 import {
   loadSoundsEnabled,
   SOUNDS_CHANGE_EVENT,
+  SOUNDS_KEY,
 } from "../../settings/model/sounds";
 import {
   getProjectNotificationRule,
@@ -35,7 +37,10 @@ export function useSessionReminders(
 ) {
   const [reminders, setItems] = useState<SessionReminder[]>([]);
   const [now, setNow] = useState(Date.now);
+  const nowRef = useRef(now);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef(error);
+  errorRef.current = error;
   const [, refreshPolicy] = useReducer((revision: number) => revision + 1, 0);
   const revision = useRef(0);
   const configurationRevision = useRef(0);
@@ -46,6 +51,8 @@ export function useSessionReminders(
   const changes = useRef<SnoozeChanges>(new Map());
   const callbacks = useRef({ onOpenSession, ensureSaved });
   callbacks.current = { onOpenSession, ensureSaved };
+  /** The last write asked for each chat, so a snooze and a quick unsnooze land in order. */
+  const tails = useRef(new Map<string, Promise<void>>());
 
   const configure = useCallback(async () => {
     const request = ++configurationRevision.current;
@@ -89,10 +96,18 @@ export function useSessionReminders(
       const stored = await listReminders();
       if (request !== revision.current) return;
       const items = overlaySnoozes(stored, changes.current);
-      remindersRef.current = items;
-      setItems(items);
-      setNow(Date.now());
-      setError(null);
+      // A read that finds nothing new must not redraw the window.
+      if (JSON.stringify(items) !== JSON.stringify(remindersRef.current)) {
+        remindersRef.current = items;
+        setItems(items);
+      }
+      // The clock only moves when a snooze has come due since it was last read.
+      const at = Date.now();
+      if (items.some((item) => (item.dueAt <= at) !== (item.dueAt <= nowRef.current))) {
+        nowRef.current = at;
+        setNow(at);
+      }
+      if (errorRef.current !== null) setError(null);
       await configure();
     } catch (error) {
       if (request === revision.current) setError(String(error));
@@ -115,14 +130,22 @@ export function useSessionReminders(
           if (changes.current.get(id) === change) changes.current.delete(id);
         }
       };
+      const earlier = ids.flatMap((id) => tails.current.get(id) ?? []);
+      const turn = Promise.all(earlier).then(write);
+      const tail = turn.catch(() => {});
+      for (const id of ids) tails.current.set(id, tail);
       try {
-        await write();
+        await turn;
         settle();
         await refresh();
       } catch (error) {
         settle();
         await refresh();
         report(error);
+      } finally {
+        for (const id of ids) {
+          if (tails.current.get(id) === tail) tails.current.delete(id);
+        }
       }
     },
     [refresh],
@@ -233,15 +256,22 @@ export function useSessionReminders(
       if (!document.hidden) onFocus();
     };
     // The backend owns firing. This refresh catches renamed/deleted sessions,
-    // missed events, and a machine waking after its scheduled time.
+    // missed events, and a machine waking after its scheduled time. A window
+    // that knows of no snooze has nothing to catch, so it asks nothing.
     const timer = window.setInterval(() => {
-      void refresh();
+      if (remindersRef.current.length > 0) void refresh();
     }, 30_000);
+    // Other windows store many things; only these two change what rings.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === NOTIFICATIONS_KEY || event.key === SOUNDS_KEY) {
+        configureCurrent();
+      }
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener(NOTIFICATIONS_CHANGE_EVENT, configureCurrent);
     window.addEventListener(SOUNDS_CHANGE_EVENT, configureCurrent);
-    window.addEventListener("storage", configureCurrent);
+    window.addEventListener("storage", onStorage);
     const unsubscribePreferences =
       subscribeNotificationPreferences(configureCurrent);
     return () => {
@@ -255,7 +285,7 @@ export function useSessionReminders(
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener(NOTIFICATIONS_CHANGE_EVENT, configureCurrent);
       window.removeEventListener(SOUNDS_CHANGE_EVENT, configureCurrent);
-      window.removeEventListener("storage", configureCurrent);
+      window.removeEventListener("storage", onStorage);
     };
   }, [configure, enabled, openHere, refresh]);
 

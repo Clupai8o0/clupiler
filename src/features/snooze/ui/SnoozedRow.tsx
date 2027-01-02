@@ -4,14 +4,11 @@ import { formatReminderTime, type SessionReminder } from "../../sessions/model/s
 /** A row in the Snoozed group: the chat, when it returns, and Unsnooze. */
 export function SnoozedRow({
   record,
-  active,
   onUnsnooze,
   children,
 }: {
   /** Absent for a row of another group, which stays as it is. */
   record: SessionReminder | undefined;
-  /** Already on screen, so a click does not change the shown chat. */
-  active: boolean;
   onUnsnooze?: (sessionIds: readonly string[]) => void;
   children: ReactNode;
 }) {
@@ -21,16 +18,7 @@ export function SnoozedRow({
   const unsnooze = () => onUnsnooze?.([record.sessionId]);
   return (
     <>
-      <div
-        onClickCapture={(event) => {
-          // Opening ends the snooze; the shown chat has no change to see.
-          if (active && !event.metaKey && !event.shiftKey && !event.ctrlKey) {
-            unsnooze();
-          }
-        }}
-      >
-        {children}
-      </div>
+      {children}
       <div className="flex items-center gap-2 px-2 pb-1 text-[11px] text-content/50">
         <span className="min-w-0 flex-1 truncate">Back {formatReminderTime(record.dueAt)}</span>
         <button
