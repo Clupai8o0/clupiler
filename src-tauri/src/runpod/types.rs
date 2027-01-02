@@ -113,6 +113,7 @@ pub struct ModelFacts {
     pub revision: String,
     pub bytes: u64,
     pub files: u32,
+    pub images: bool,
     pub license: Option<String>,
 }
 
@@ -135,6 +136,8 @@ pub struct Quote {
     /// Empty for a temporary run: nothing ties it to a place, so Runpod picks one.
     pub data_center: String,
     pub model_bytes: u64,
+    #[serde(default)]
+    pub images: bool,
     /// Our volume that already holds this model, when there is one.
     pub volume_id: Option<String>,
     pub needs_download: bool,

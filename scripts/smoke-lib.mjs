@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { mkdtempSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 export const SMOKE_BUNDLE_ID = "com.monocode.smoke";
@@ -91,6 +92,20 @@ export function smokeAppPaths(root = process.cwd()) {
     appBundle: bundleRoot,
     executable: join(bundleRoot, "Contents/MacOS/monocode"),
   };
+}
+
+/** A rented model is added to OpenCode's settings and taken out again. On
+ * 2 Jan 2027 a run without folders of its own did that to the real settings,
+ * and removed the model someone was using. Kept data can hold such a run too,
+ * and the app then cleans up after it. */
+export function openCodeFolders(env, project, keptData = false) {
+  if (!env?.MONOCODE_RUNPOD_API_BASE && !keptData) {
+    return {};
+  }
+  const root = project ? `${project}-oc` : mkdtempSync(join(tmpdir(), "monocode-smoke-oc-"));
+  return Object.fromEntries(
+    ["config", "data", "state", "cache"].map((name) => [`XDG_${name.toUpperCase()}_HOME`, join(root, name)]),
+  );
 }
 
 export function killTimeoutMs(timeoutMs) {

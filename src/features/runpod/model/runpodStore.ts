@@ -20,6 +20,8 @@ let wanted: string | null | undefined;
 const RETRY_MS = 60_000;
 /** Another window does it. Asking costs nothing, and that window may close first. */
 const LATER_MS = 5_000;
+/** While a model is on: whether it is still in OpenCode's settings and the menu. */
+const CHECK_MS = 60_000;
 let retry: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 
@@ -43,6 +45,9 @@ async function sync(run: string | null) {
   if (result) {
     clearTimeout(retry);
     retry = setTimeout(() => void sync(run), problem === null ? LATER_MS : RETRY_MS);
+  } else if (run !== null) {
+    clearTimeout(retry);
+    retry = setTimeout(() => void sync(run), CHECK_MS);
   }
   if (view.menuProblem !== problem) {
     set({ menuProblem: problem });

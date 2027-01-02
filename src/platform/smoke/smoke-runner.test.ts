@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   expandRepo,
   assertSmokeDataPath,
+  openCodeFolders,
   parseSmokeArgs,
   smokeDataPaths,
 } from "../../../scripts/smoke-lib.mjs";
@@ -14,6 +15,20 @@ describe("smoke runner helpers", () => {
     expect(() =>
       assertSmokeDataPath("/Users/me/Library/Caches/com.monocode.smoke"),
     ).not.toThrow();
+  });
+
+  it("keeps a run that rents a model out of the real OpenCode settings", () => {
+    const runpod = { MONOCODE_RUNPOD_API_BASE: "http://127.0.0.1:43871/v2" };
+    expect(openCodeFolders(runpod, "/tmp/p")).toEqual({
+      XDG_CONFIG_HOME: "/tmp/p-oc/config",
+      XDG_DATA_HOME: "/tmp/p-oc/data",
+      XDG_STATE_HOME: "/tmp/p-oc/state",
+      XDG_CACHE_HOME: "/tmp/p-oc/cache",
+    });
+    expect(openCodeFolders(runpod, null).XDG_CONFIG_HOME).toMatch(/monocode-smoke-oc-/);
+    expect(openCodeFolders({}, "/tmp/p", true).XDG_CONFIG_HOME).toBe("/tmp/p-oc/config");
+    expect(openCodeFolders({}, "/tmp/p")).toEqual({});
+    expect(openCodeFolders(undefined, null)).toEqual({});
   });
 
   it("parses runner flags", () => {

@@ -1,22 +1,28 @@
-//! The one connection to the model: an SSH tunnel on a fixed local port.
+//! A fixed local address for chats, backed by a private SSH forward.
+use super::guard;
 use super::pod::REMOTE_PORT;
+use super::relay::Relay;
 use crate::remote_ssh::ssh_config_path;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Link {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     pub port: u16,
+    pub inner_port: u16,
+    relay: Option<Relay>,
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.relay.take());
+        let mut child = guard(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -154,66 +160,171 @@ impl Link {
         if !valid_host(host) || user != "root" || ssh_port == 0 {
             return Err("Runpod gave an address Clupiler can't use".into());
         }
-        if !port_free(port) {
-            return Err(format!(
-                "Port {port} on this Mac is in use by another program"
-            ));
-        }
-        let mut child = Command::new("ssh")
-            .args(arguments(keys, host, ssh_port, user, port))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Could not start ssh: {e}"))?;
-        let errors = Arc::new(Mutex::new(String::new()));
-        if let Some(mut reader) = child.stderr.take() {
-            let errors = errors.clone();
-            std::thread::spawn(move || {
-                let mut buffer = [0; 1024];
-                while let Ok(count) = reader.read(&mut buffer) {
-                    if count == 0 {
-                        break;
-                    }
-                    let mut errors = errors.lock().unwrap_or_else(|e| e.into_inner());
-                    if errors.len() < 4096 {
-                        errors.push_str(&String::from_utf8_lossy(&buffer[..count]));
-                    }
+        Self::open_with(port, |inner| {
+            let mut ssh = Command::new("ssh");
+            ssh.args(arguments(keys, host, ssh_port, user, inner));
+            ssh
+        })
+    }
+
+    fn open_with(port: u16, mut ssh: impl FnMut(u16) -> Command) -> Result<Self, String> {
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|_| format!("Port {port} on this Mac is in use by another program"))?;
+        let mut retries = 2;
+        loop {
+            let inner_port = TcpListener::bind("127.0.0.1:0")
+                .and_then(|socket| socket.local_addr())
+                .map_err(|e| format!("Could not choose a port for ssh: {e}"))?
+                .port();
+            let child = ssh(inner_port)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Could not start ssh: {e}"))?;
+            let mut link = Self {
+                child: Arc::new(Mutex::new(child)),
+                port,
+                inner_port,
+                relay: None,
+            };
+            if let Err(reason) = link.wait_for_tunnel() {
+                if retries > 0 && reason.kind() == io::ErrorKind::AddrInUse {
+                    retries -= 1;
+                    continue;
                 }
-            });
+                return Err(reason.to_string());
+            }
+            let child = link.child.clone();
+            link.relay = Some(
+                Relay::start(listener, inner_port, move || {
+                    matches!(guard(&child).try_wait(), Ok(None))
+                })
+                .map_err(|e| format!("Could not start the relay on port {}: {e}", link.port))?,
+            );
+            return Ok(link);
         }
-        let mut link = Self { child, port };
+    }
+
+    fn wait_for_tunnel(&mut self) -> io::Result<()> {
+        let mut stderr = guard(&self.child).stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.by_ref().take(4096).read_to_end(&mut bytes);
+            let _ = io::copy(&mut stderr, &mut io::sink());
+            bytes
+        });
+        // A different process could have won the port. Wait for the pod's
+        // forced cat command, which only runs after ssh has bound the forward.
+        let (tx, rx) = mpsc::channel();
+        let mut stdout = guard(&self.child).stdout.take().unwrap();
+        std::thread::spawn(move || {
+            let mut byte = [0];
+            if stdout.read_exact(&mut byte).is_ok() && byte == [1] {
+                let _ = tx.send(());
+            }
+        });
+        let _ = guard(&self.child).stdin.as_mut().unwrap().write_all(&[1]);
+        let mut ready = false;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if !link.alive() {
-                std::thread::sleep(Duration::from_millis(50));
-                let text = errors.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.alive() {
+                let bytes = errors.join().unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes);
                 let last = text.lines().last().unwrap_or("no reason given");
-                return Err(format!("The connection to the pod failed: {last}"));
+                let kind = if text.contains("Address already in use")
+                    || text.contains("Could not request local forwarding")
+                    || !port_free(self.inner_port)
+                {
+                    io::ErrorKind::AddrInUse
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(io::Error::new(
+                    kind,
+                    format!("The connection to the pod failed: {last}"),
+                ));
             }
-            if TcpStream::connect_timeout(
-                &([127, 0, 0, 1], port).into(),
-                Duration::from_millis(100),
-            )
-            .is_ok()
+            ready |= rx.try_recv().is_ok();
+            if ready
+                && TcpStream::connect_timeout(
+                    &([127, 0, 0, 1], self.inner_port).into(),
+                    Duration::from_millis(100),
+                )
+                .is_ok()
             {
-                return Ok(link);
+                return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err("The connection to the pod took too long".into());
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The connection to the pod took too long",
+                ));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 
     pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        matches!(guard(&self.child).try_wait(), Ok(None))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_saved_port_is_reported_before_starting_ssh() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let error = Link::open_with(port, |_| panic!("started ssh"))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            format!("Port {port} on this Mac is in use by another program")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reserves_the_saved_port_and_retries_a_stolen_inner_port() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut listeners = Vec::new();
+        let mut attempts = 0;
+        let link = Link::open_with(port, |inner| {
+            assert!(!port_free(port));
+            assert_ne!(inner, port);
+            attempts += 1;
+            if attempts == 1 {
+                // The other program has already released the port.
+                let mut failed = Command::new("sh");
+                failed.args([
+                    "-c",
+                    "echo 'Address already in use' >&2; echo 'forwarding failed' >&2; exit 1",
+                ]);
+                return failed;
+            }
+            listeners.push(TcpListener::bind(("127.0.0.1", inner)).unwrap());
+            if listeners.len() == 1 {
+                let mut failed = Command::new("sh");
+                failed.args(["-c", "exit 1"]);
+                failed
+            } else {
+                Command::new("cat")
+            }
+        })
+        .unwrap();
+        assert_eq!(listeners.len(), 2);
+        assert_eq!(link.port, port);
+        drop(link);
+        assert!(port_free(port));
+    }
 
     #[test]
     fn tunnel_is_pinned_and_local_only() {

@@ -242,7 +242,14 @@ export const runpodRefresh = () => invoke<void>("runpod_refresh");
 export const runpodWatch = (on: boolean) => invoke<void>("runpod_watch", { on });
 /** The model's local address and key, for OpenCode only. True `mine` means this window should do the update. */
 export const runpodEndpoint = () =>
-  invoke<{ url: string; key: string; model: string; contextTokens: number; mine: boolean } | null>("runpod_endpoint");
+  invoke<{
+    url: string;
+    key: string;
+    model: string;
+    contextTokens: number;
+    images: boolean;
+    mine: boolean;
+  } | null>("runpod_endpoint");
 
 export const onRunpodChanged = (apply: (snapshot: RunpodSnapshot) => void): Promise<UnlistenFn> =>
   listen<RunpodSnapshot>(RUNPOD_CHANGED, (event) => apply(event.payload));

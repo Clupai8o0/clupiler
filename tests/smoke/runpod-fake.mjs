@@ -1562,8 +1562,8 @@ function huggingFaceModel(repo) {
     disabled: false,
     downloads: 12345,
     likes: 67,
-    tags: ["text-generation", "transformers", "license:apache-2.0"],
-    pipeline_tag: "text-generation",
+    tags: ["image-text-to-text", "transformers", "license:apache-2.0"],
+    pipeline_tag: "image-text-to-text",
     library_name: "safetensors",
     license: "apache-2.0",
     cardData: { license: "apache-2.0" },
@@ -1785,6 +1785,10 @@ async function vllmHandler(req, res) {
       return problem(res, 400, "Bad Request", "request body must be a JSON object");
     }
     const messages = Array.isArray(body.messages) ? body.messages : [];
+    // As strict as Qwen's own chat template.
+    if (messages.some((message, index) => index > 0 && ["system", "developer"].includes(message?.role))) {
+      return problem(res, 400, "Bad Request", "System message must be at the beginning.");
+    }
     const promptTokens = Math.max(
       1,
       messages.reduce((sum, message) => {

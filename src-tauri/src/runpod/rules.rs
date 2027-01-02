@@ -199,6 +199,7 @@ fn is_no_value_flag(flag: &str) -> bool {
             | "--disable-custom-all-reduce"
             | "--enforce-eager"
             | "--async-scheduling"
+            | "--language-model-only"
     )
 }
 
@@ -225,6 +226,7 @@ fn is_one_value_flag(flag: &str) -> bool {
             | "--compilation-config"
             | "--reasoning-config"
             | "--max-cudagraph-capture-size"
+            | "--limit-mm-per-prompt"
     )
 }
 
