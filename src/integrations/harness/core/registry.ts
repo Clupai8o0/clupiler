@@ -9,6 +9,7 @@ import type {
 import { RUNTIME_MODES } from "../../../features/sessions/model/session";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { hasHeadlessChildBackend, pidForSession, stopAndWaitForSessionExit, transferProviderSession } from "./child";
+import { setStartFirst } from "./childStarts";
 import { abortTextPromptRace, btwTextCancelled } from "./abortTextPrompt";
 import { isAsleep, markAsleep, markAwake } from "./asleep";
 import { isAddedHarness } from "../../../features/sessions/model/addedAgents";
@@ -298,6 +299,7 @@ function scheduleIdlePark(harness: HarnessId, sessionId: string, retry = false):
 
 export function configureHarnessIdlePark(policy: HarnessIdleParkPolicy) {
   idleParkPolicy = policy;
+  setStartFirst((sessionId) => policy.keep(sessionId));
 }
 
 /** A restored chat can have a transcript but no process in this window. */
@@ -336,6 +338,7 @@ export function enforceHarnessIdleLimit(): void {
 
 /** Test seam. */
 export function resetHarnessIdlePark(): void {
+  setStartFirst(null);
   for (const { timer } of idleParkTimers.values()) clearTimeout(timer);
   idleParkTimers.clear();
   clearTimeout(idleLimitCheck);

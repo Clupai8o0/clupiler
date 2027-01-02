@@ -1,3 +1,5 @@
+import { interruptedStart } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { addedAgent, addedAgentName, agentStart } from "../../../../features/sessions/model/addedAgents";
 import { applyHarnessModels, modelsFor } from "../../../../features/sessions/model/models";
 import type { AddedHarness, ToolPreview } from "../../../../features/sessions/model/session";
@@ -65,10 +67,10 @@ class AgentProcess {
   private finish!: () => void;
   readonly ended = new Promise<void>((resolve) => { this.finish = resolve; });
 
-  constructor(readonly id: AddedHarness, readonly cwd: string, thread: string,
+  constructor(readonly id: AddedHarness, readonly cwd: string, thread?: string,
     handlers: AcpHandlers = {}, private readonly onExit?: (error: Error, code: number | null) => void) {
     // Stdout has no pid. A delayed batch from a killed process must never reach its replacement.
-    this.key = thread + "#" + crypto.randomUUID();
+    this.key = (thread === undefined ? "monocode-agent-probe-" : thread + "#") + crypto.randomUUID();
     this.name = addedAgentName(id);
     this.approved = agentStart(id);
     this.fetches = FETCHES.test(addedAgent(id)?.command ?? "");
@@ -93,11 +95,15 @@ class AgentProcess {
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      // Time in the queue says nothing about how long this agent takes to start.
+      let startTimer!: () => void;
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Start timed out")),
-          this.fetches ? FETCH_START_MS : START_MS);
+        startTimer = () => {
+          timer = setTimeout(() => reject(new Error("Start timed out")),
+            this.fetches ? FETCH_START_MS : START_MS);
+        };
       });
-      const started = spawnAddedAgent(this.key, this.id, this.cwd).catch((error) => {
+      const started = spawnAddedAgent(this.key, this.id, this.cwd, startTimer).catch((error) => {
         throw refusedStart(error) ?? error;
       }).then(async () => {
         if (this.closed) {
@@ -122,6 +128,12 @@ class AgentProcess {
       }
       return hello;
     } catch (error) {
+      if (error instanceof StartCancelled) {
+        this.closed = true;
+        this.finish();
+        this.client.close(error);
+        throw error;
+      }
       throw failure(this.name, error, "did not start.", "Check the command in Settings → More agents and try again.");
     } finally {
       clearTimeout(timer);
@@ -157,7 +169,7 @@ export async function withAcpProbe<T>(
   run: (client: AcpClient, hello: unknown, folder: string) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const probe = new AgentProcess(id, cwd ?? await probeFolder(), "agent-probe");
+  const probe = new AgentProcess(id, cwd ?? await probeFolder());
   const cancel = () => void probe.close();
   signal?.addEventListener("abort", cancel, { once: true });
   try {
@@ -814,6 +826,7 @@ export class AcpChat {
       if (!live.binding.sessionId) {
         void retire();
         release();
+        input.onTurnResult?.({ status: "interrupted" });
         return;
       }
       live.prompt = undefined;
@@ -831,6 +844,9 @@ export class AcpChat {
     } catch (error) {
       if (!(error instanceof InputError)) {
         await retire();
+      }
+      if (!signal.aborted && interruptedStart(input, error)) {
+        return;
       }
       if (!signal.aborted) {
         const failed = failure(process.name, error, "could not finish the request.");

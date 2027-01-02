@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -5,7 +6,6 @@ import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
   killChild,
   resolveFxBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -119,7 +119,7 @@ export async function sendFxTurn(input: SendTurnInput): Promise<void> {
   const start = beginStart(input.sessionId);
   let live: Live | null;
   try {
-    live = await ensureLive(input, start);
+    live = await startForTurn(input, ensureLive(input, start));
   } catch (error) {
     endStart(input.sessionId, start);
     if (start.stopped) return;
@@ -178,6 +178,7 @@ export function respondFxApproval(
 export async function cancelFxTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
+    cancelWaitingStart(sessionId);
     const start = startingByThread.get(sessionId);
     if (start) start.cancelled = true;
     return;
@@ -204,7 +205,10 @@ async function teardownFxSession(sessionId: string, start?: Start): Promise<void
   liveByThread.delete(sessionId);
   if (live) live.muteUpdates = true;
   live?.acp.close();
-  if (start?.acp && !start.spawned) return;
+  if (start?.acp && !start.spawned) {
+    cancelWaitingStart(sessionId);
+    return;
+  }
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -245,7 +249,9 @@ async function ensureLive(input: SendTurnInput, start: Start): Promise<Live | nu
   }
 
   const { path } = await resolveFxBinary();
-  if (stopped()) return null;
+  if (stopped() || start.cancelled) {
+    return null;
+  }
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
   const abortStart = async (): Promise<null> => {
@@ -306,7 +312,8 @@ async function ensureLive(input: SendTurnInput, start: Start): Promise<Live | nu
 
   start.acp = acp;
   try {
-    await spawnChild(
+    await spawnForTurn(
+      input,
       input.sessionId,
       path,
       fxSpawnArgs(input.model),

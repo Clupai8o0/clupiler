@@ -1,3 +1,4 @@
+import { cancelWaitingStart, spawnForTurn, startForTurn } from "../../core/turnStart";
 import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -6,7 +7,6 @@ import { AcpSubagents } from "../../core/acpSubagents";
 import {
   killChild,
   resolveDeepSeekBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -98,7 +98,7 @@ export async function sendDeepSeekTurn(input: SendTurnInput): Promise<void> {
   const start = beginStart(input.sessionId);
   let live: Live | null;
   try {
-    live = await ensureLive(input, start);
+    live = await startForTurn(input, ensureLive(input, start));
   } catch (error) {
     endStart(input.sessionId, start);
     if (start.stopped) return;
@@ -156,6 +156,7 @@ export function respondDeepSeekApproval(
 export async function cancelDeepSeekTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
+    cancelWaitingStart(sessionId);
     const start = startingByThread.get(sessionId);
     if (start) start.cancelled = true;
     return;
@@ -195,7 +196,10 @@ async function teardownDeepSeekSession(sessionId: string, start?: Start): Promis
     resolveApprovals(live);
   }
   live?.acp.close();
-  if (start?.acp && !start.spawned) return;
+  if (start?.acp && !start.spawned) {
+    cancelWaitingStart(sessionId);
+    return;
+  }
   unwatchChild(sessionId);
   await killChild(sessionId).catch(() => undefined);
 }
@@ -231,7 +235,9 @@ async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Liv
     resumeByThread.delete(input.sessionId);
 
   const { path } = await resolveDeepSeekBinary();
-  if (stopped()) return null;
+  if (stopped() || start.cancelled) {
+    return null;
+  }
   const handlers: AcpHandlers = {};
   const acp = new AcpClient(input.sessionId, handlers);
   const abortStart = async (): Promise<null> => {
@@ -284,7 +290,8 @@ async function ensureLive(input: HarnessSessionInput, start: Start): Promise<Liv
 
   start.acp = acp;
   try {
-    await spawnChild(
+    await spawnForTurn(
+      input,
       input.sessionId,
       path,
       DEEPSEEK_ACP_ARGS,

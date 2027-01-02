@@ -1,3 +1,5 @@
+import { spawnForTurn, startForTurn } from "../../core/turnStart";
+import { StartCancelled } from "../../core/startGate";
 import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -6,7 +8,6 @@ import { AcpClient, type AcpHandlers } from "../../core/acp";
 import {
   killChild,
   resolveAntigravityBinary,
-  spawnChild,
   unwatchChild,
   watchChild,
 } from "../../core/child";
@@ -144,7 +145,9 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
   try {
     // Eager prewarm only starts a child when none exists — it never tears down
     // a parked transport, so a queued send can never interrupt a running turn.
-    await ensureLive(input, false);
+    if (!await startForTurn(input, ensureLive(input, false))) {
+      return;
+    }
   } catch (error) {
     if (cancelled()) return;
     throw error;
@@ -160,7 +163,11 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
         // This send owns the turn: it may recycle a stale or wrong-cwd
         // transport. A superseded step (cancel/stop/forget while queued) is a
         // quiet no-op, not an error.
-        live = await ensureLive(input, true);
+        const started = await startForTurn(input, ensureLive(input, true));
+        if (!started) {
+          return;
+        }
+        live = started;
       } catch (error) {
         if (cancelled()) return;
         throw error;
@@ -484,7 +491,8 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
     // Binary resolution awaited above may have raced a stop/forget — re-check
     // before the child is ever spawned, not just after.
     if (retired()) throw new Error("Antigravity session stopped during startup");
-    await spawnChild(
+    await spawnForTurn(
+      input,
       childKey,
       path,
       args,
@@ -613,6 +621,9 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
     // that threw post-publish is the exception: drop the dead transport this
     // generation registered so the next send cannot reuse it.
     acp.close(error instanceof Error ? error : new Error(String(error)));
+    if (error instanceof StartCancelled) {
+      throw error;
+    }
     unwatchChild(childKey);
     await killChild(childKey).catch(() => undefined);
     if (

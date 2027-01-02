@@ -1,11 +1,21 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { report } from "../../../platform/errors/report";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import { gate } from "./childStarts";
+import { StartCancelled } from "./startGate";
 import type { AddedHarness } from "../../../features/sessions/model/session";
 import {
   runtimeProviderBinaryPath,
   type ConfigurableBinaryProvider,
 } from "../../../features/providers/model/providerBinaryPaths";
+
+export { setStartFirst, waitingStarts } from "./childStarts";
+
+/** The app reserves this prefix for its own probes, sign-ins and text helpers. */
+export function isAppHelperChild(sessionId: string): boolean
+{
+  return sessionId.startsWith("monocode-") && !sessionId.includes("#");
+}
 
 /** Process I/O is supplied by the desktop or a headless host. Provider
  * protocols never need to know which process owns their children. */
@@ -134,10 +144,19 @@ const DYING_MS = 10_000;
 // Spawns still crossing the bridge: no pid to wait on yet.
 const spawning = new Map<string, number>();
 const exitWaiters = new Set<(exit: ExitPayload) => void>();
-const pendingExit = new Map<
-  string,
-  Array<{ code: number | null; pid: number }>
->();
+const pendingExit = new Map<string, ExitPayload[]>();
+
+function finishChildExit({ sessionId, code, treeExited }: ExitPayload): void
+{
+  livePid.delete(sessionId);
+  // A stopped retry must not wait for a process already known to be gone.
+  if (treeExited) {
+    ownedChildren.delete(sessionId);
+  }
+  const handler = exitHandlers.get(sessionId);
+  gate.ready(sessionId);
+  handler?.(code);
+}
 
 /** True when this exit belongs to the child we currently have spawned. */
 export function isCurrentChildExit(
@@ -189,6 +208,9 @@ function ensureBridge() {
         const { payload } = event;
         const { sessionId } = payload;
         const lines = "lines" in payload ? payload.lines : [payload.line];
+        if (lines.length) {
+          gate.ready(sessionId);
+        }
         for (const line of lines) {
           // A handler may detach mid-batch; later lines follow the old path.
           const handler = lineHandlers.get(sessionId);
@@ -207,24 +229,31 @@ function ensureBridge() {
     ),
     register(
       listen<ExitPayload>("harness-exit", (event) => {
-        const { sessionId, code, pid } = event.payload;
+        const { sessionId, pid } = event.payload;
         for (const notify of exitWaiters) notify(event.payload);
         if (pid != null) {
           const dying = dyingPid.get(sessionId);
           dying?.delete(pid);
           if (dying?.size === 0) dyingPid.delete(sessionId);
         }
-        const handler = exitHandlers.get(sessionId);
-        if (!handler || pid == null || pid <= 0) return;
+        if (pid == null || pid <= 0) {
+          gate.ready(sessionId);
+          return;
+        }
         const currentPid = livePid.get(sessionId);
         if (isCurrentChildExit(currentPid, pid)) {
-          livePid.delete(sessionId);
-          handler(code);
+          finishChildExit(event.payload);
           return;
         }
         if (currentPid != null) return;
+        if (!spawning.has(sessionId)) {
+          // Stop already forgot the pid, but the start may still hold a place.
+          gate.ready(sessionId);
+          return;
+        }
+        // An older process can exit before the new start tells us its pid.
         const exits = pendingExit.get(sessionId) ?? [];
-        exits.push({ code, pid });
+        exits.push(event.payload);
         if (exits.length > 8) exits.splice(0, exits.length - 8);
         pendingExit.set(sessionId, exits);
       }),
@@ -234,6 +263,9 @@ function ensureBridge() {
         const { payload } = event;
         const { sessionId } = payload;
         const events = "events" in payload ? payload.events : [payload.data];
+        if (events.length) {
+          gate.ready(sessionId);
+        }
         for (const data of events) {
           const handler = sseHandlers.get(sessionId);
           if (handler) handler(data);
@@ -263,6 +295,7 @@ function ensureBridge() {
 }
 
 function teardownBridge() {
+  cancelWaitingStarts();
   const pending = bridge;
   bridge = null;
   bridgeAttempt = null;
@@ -337,12 +370,18 @@ export function watchChild(
   if (queued) queued.forEach(onLine);
 }
 
-export function unwatchChild(sessionId: string) {
+// A queued retry installs listeners but owns no process or pending exit.
+export function detachChildListeners(sessionId: string): void
+{
   lineHandlers.delete(sessionId);
   exitHandlers.delete(sessionId);
   lineBuffer.delete(sessionId);
-  ownedChildren.delete(sessionId);
   stderrHandlers.delete(sessionId);
+}
+
+export function unwatchChild(sessionId: string) {
+  detachChildListeners(sessionId);
+  ownedChildren.delete(sessionId);
   pendingExit.delete(sessionId);
 }
 
@@ -399,9 +438,10 @@ export async function spawnAddedAgent(
   sessionId: string,
   id: AddedHarness,
   cwd: string,
+  onStart?: () => void,
 ): Promise<void>
 {
-  await startChild(sessionId, id, "harness_spawn_agent", { agent: id, cwd });
+  await startChild(sessionId, id, "harness_spawn_agent", { agent: id, cwd }, onStart);
 }
 
 async function startChild(
@@ -409,30 +449,56 @@ async function startChild(
   name: string,
   request: "harness_spawn" | "harness_spawn_agent",
   args: Record<string, unknown>,
+  onStart?: () => void,
 ): Promise<void>
 {
-  livePid.delete(sessionId);
-  pendingExit.delete(sessionId);
-  ownedChildren.add(sessionId);
-  spawning.set(sessionId, (spawning.get(sessionId) ?? 0) + 1);
-  const pid = await invoke<number>(request, { sessionId, ...args })
-    .catch((error: unknown) => {
+  const listener = lineHandlers.get(sessionId);
+  let began = false;
+  let acquired = false;
+  let pid: number;
+  try {
+    pid = await gate.run(sessionId, () => {
+      onStart?.();
+      // Stop only waits for children whose start has reached the app core.
+      began = true;
+      livePid.delete(sessionId);
+      pendingExit.delete(sessionId);
+      // A failed retry cannot confirm the previous process tree has exited.
+      acquired = !ownedChildren.has(sessionId);
+      ownedChildren.add(sessionId);
+      spawning.set(sessionId, (spawning.get(sessionId) ?? 0) + 1);
+      return invoke<number>(request, { sessionId, ...args });
+    }, { exempt: isAppHelperChild(sessionId) });
+  } catch (error) {
+    if (acquired && spawning.get(sessionId) === 1 && !livePid.has(sessionId)) {
+      ownedChildren.delete(sessionId);
+      pendingExit.delete(sessionId);
+    }
+    if (error instanceof StartCancelled) {
+      if (listener && lineHandlers.get(sessionId) === listener) {
+        detachChildListeners(sessionId);
+      }
+    } else {
       report(error, "harness:spawn", { sessionId, command: name });
-      throw error;
-    })
-    .finally(() => {
+    }
+    throw error;
+  } finally {
+    if (began) {
       const left = (spawning.get(sessionId) ?? 1) - 1;
-      if (left > 0) spawning.set(sessionId, left);
-      else spawning.delete(sessionId);
-    });
+      if (left > 0) {
+        spawning.set(sessionId, left);
+      } else {
+        spawning.delete(sessionId);
+      }
+    }
+  }
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);
   const exits = pendingExit.get(sessionId);
   pendingExit.delete(sessionId);
   const exited = exits?.find((event) => event.pid === pid);
   if (!exited) return;
-  livePid.delete(sessionId);
-  exitHandlers.get(sessionId)?.(exited.code);
+  finishChildExit(exited);
 }
 
 /** The Clupiler session whose CLI runs as `pid` in this window, if any. */
@@ -555,7 +621,12 @@ export async function stopAndWaitForSessionExit(
 }
 
 export function killChild(sessionId: string): Promise<void> {
+  const cancelled = gate.cancel(sessionId);
   const pid = livePid.get(sessionId);
+  if (cancelled && pid == null && !spawning.has(sessionId)) {
+    detachChildListeners(sessionId);
+    return Promise.resolve();
+  }
   if (pid != null) {
     const dying = dyingPid.get(sessionId) ?? new Map<number, number>();
     dying.set(pid, Date.now());
@@ -567,7 +638,15 @@ export function killChild(sessionId: string): Promise<void> {
   return invoke("harness_kill", { sessionId });
 }
 
+function cancelWaitingStarts(): void
+{
+  for (const key of gate.waiting()) {
+    gate.cancel(key);
+  }
+}
+
 export function killAllChildren(): Promise<void> {
+  cancelWaitingStarts();
   lineHandlers.clear();
   exitHandlers.clear();
   lineBuffer.clear();
