@@ -4,6 +4,7 @@ import { attachmentPreviewSrc, isAttachmentFolder } from "../model/attachments";
 import type { Attachment } from "../model/session";
 import { FileTypeIcon } from "../../files/ui/FileTypeIcon";
 import { ImageLightbox } from "../../../shared/ui/ImageLightbox";
+import { useImageNote } from "../../reviewNotes/ui/useImageNote";
 
 type Props = {
   attachment: Attachment;
@@ -16,6 +17,7 @@ export function AttachmentChip({ attachment, onRemove, photo = false }: Props) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const preview = attachmentPreviewSrc(attachment);
   const image = attachment.kind === "image" && preview;
+  const renderNote = useImageNote(attachment.path ?? attachment.name);
 
   return (
     <>
@@ -85,6 +87,7 @@ export function AttachmentChip({ attachment, onRemove, photo = false }: Props) {
           src={preview}
           alt={attachment.name}
           onClose={() => setPreviewOpen(false)}
+          renderNote={renderNote}
         />
       ) : null}
     </>

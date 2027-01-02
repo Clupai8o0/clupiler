@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { readBinaryFile } from "../../../platform/tauri/fs";
 import { formatFileSize, sniffImageMime } from "../../files/model/filePreview";
 import { ImageLightbox } from "../../../shared/ui/ImageLightbox";
+import { useImageNote } from "../../reviewNotes/ui/useImageNote";
 import type { GeneratedImageMeta } from "../model/session";
 
 type State =
@@ -12,6 +13,7 @@ type State =
 export function GeneratedImage({ image }: { image: GeneratedImageMeta }) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [open, setOpen] = useState(false);
+  const renderNote = useImageNote(image.path || image.name);
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +78,7 @@ export function GeneratedImage({ image }: { image: GeneratedImageMeta }) {
         <span>{formatFileSize(state.size)}</span>
       </div>
       {open ? (
-        <ImageLightbox src={state.url} alt={alt} onClose={() => setOpen(false)} />
+        <ImageLightbox src={state.url} alt={alt} onClose={() => setOpen(false)} renderNote={renderNote} />
       ) : null}
     </div>
   );

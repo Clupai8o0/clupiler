@@ -1,0 +1,326 @@
+// @vitest-environment happy-dom
+import { EditorView } from "@codemirror/view";
+import { act, createElement, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke,
+  convertFileSrc: (path: string, scheme: string) => `about:blank#${scheme}/${encodeURIComponent(path)}`,
+}));
+vi.mock("../../../platform/tauri/trackpadZoom", () => ({ claimTrackpadMagnify: () => () => {} }));
+
+import { CodeMirrorEditor } from "../../files/ui/FileEditor";
+import { HtmlPreview } from "../../files/ui/HtmlPreview";
+import { FilePane } from "../../files/ui/FilePane";
+import { AttachmentChip } from "../../sessions/ui/AttachmentChip";
+import { PlanPreview } from "../../sessions/ui/PlanPreview";
+import { resetSavedChatState, setChatStateBackend } from "../../sessions/data/chatStateStore";
+import { addTrayNote, trayNotes } from "../model/noteTray";
+import { ReviewChatProvider } from "./ReviewChat";
+
+let container: HTMLDivElement;
+let root: Root;
+let chat = 0;
+let chatId = "";
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  (window as unknown as { happyDOM: { settings: { disableIframePageLoading: boolean } } })
+    .happyDOM.settings.disableIframePageLoading = true;
+  localStorage.clear();
+  resetSavedChatState();
+  setChatStateBackend({
+    loadAll: async () => ({ runtimes: {}, drafts: {} }),
+    loadOne: async () => ({}),
+    setRuntime: async () => undefined,
+    removeRuntime: async () => undefined,
+    setDraft: async () => undefined,
+    removeDraft: async () => undefined,
+    storeAttachment: async () => "",
+  });
+  invoke.mockReset().mockImplementation(async (command: string) =>
+    command === "file_preview_open"
+      ? { id: "page-1", urlPath: "file-preview/page-1/index.html", localAssets: true }
+      : undefined,
+  );
+  chatId = `source-chat-${++chat}`;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  document.body.innerHTML = "";
+  window.getSelection()?.removeAllRanges();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const session = () => ({ id: chatId, harness: "claude" as const, model: "claude:opus", cwd: "/repo" });
+
+async function render(view: ReactNode, known = true) {
+  await act(async () =>
+    root.render(known ? createElement(ReviewChatProvider, { session: session(), children: view }) : view),
+  );
+  await act(async () => { await Promise.resolve(); });
+}
+
+const find = <T extends Element = HTMLButtonElement>(selector: string) => document.querySelector<T>(selector);
+const click = async (selector: string) => {
+  await act(async () => find<HTMLElement>(selector)!.click());
+};
+const key = async (name: string, target: EventTarget = window) => {
+  await act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+  });
+};
+
+async function write(text: string) {
+  const area = find<HTMLTextAreaElement>("[data-note-box] textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    area.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+}
+
+const wheres = () => trayNotes(chatId).map((note) => note.where);
+
+async function select(element: Element) {
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 50, 12));
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  await act(async () => {
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+}
+
+const plan = "# Ship it\n\nFirst change the **parser** so it reads rows.\n";
+
+describe("plan notes", () => {
+  it("notes the text selected on the plan card", async () => {
+    await render(createElement(PlanPreview, { text: plan }));
+    await select(find("p")!);
+    await click("[data-plan-note]");
+    await write("Which parser?");
+    expect(wheres()).toEqual([
+      { kind: "plan", title: "Ship it", line: 3, quote: "First change the parser so it reads rows." },
+    ]);
+    expect(trayNotes(chatId)[0].body).toBe("Which parser?");
+  });
+
+  it("cuts a long selection to 600 characters", async () => {
+    await render(createElement(PlanPreview, { text: plan }));
+    find("p")!.textContent = "x".repeat(700);
+    await select(find("p")!);
+    await click("[data-plan-note]");
+    await write("Long");
+    const where = wheres()[0];
+    expect(where.kind === "plan" && where.quote).toBe(`${"x".repeat(599)}…`);
+  });
+
+  it("offers nothing without a chat", async () => {
+    await render(createElement(PlanPreview, { text: plan }), false);
+    await select(find("p")!);
+    expect(find("[data-plan-note]")).toBeNull();
+  });
+
+  it("notes the formatted plan in the plan tab, for the plan's own chat", async () => {
+    const noop = () => {};
+    await render(
+      createElement(FilePane, {
+        pane: {
+          id: "pane",
+          activeFileId: "tab",
+          files: [{ id: "tab", path: "Plan", cwd: "/repo", plan: { sessionId: chatId, blockId: "b", title: "Ship it" } }],
+        },
+        focused: true,
+        dirtyFileIds: new Set<string>(),
+        fileErrorCounts: new Map<string, number>(),
+        sessions: [{ ...session(), blocks: [{ id: "b", role: "plan", text: plan }] } as never],
+        onFocus: noop, onSelectFile: noop, onCloseFile: noop, onCloseOtherFiles: noop,
+        onDirtyChange: noop, onErrorCountChange: noop, onReorderFiles: noop,
+        onOpenFile: noop, onUpdatePlan: noop, onBuildPlan: noop,
+      }),
+      false,
+    );
+    await select(find("[data-markdown-view-active] p")!);
+    await click("[data-plan-note]");
+    await write("From the tab");
+    expect(wheres()).toMatchObject([{ kind: "plan", title: "Ship it", line: 3 }]);
+  });
+});
+
+const picture = { id: "i", name: "shot.png", mimeType: "image/png", kind: "image" as const, size: 4, previewUrl: "blob:shot" };
+
+async function openPicture(path?: string, known = true) {
+  await render(createElement(AttachmentChip, { attachment: { ...picture, path } }), known);
+  await click('[aria-label="Open shot.png full screen"]');
+}
+
+describe("picture notes", () => {
+  it("pins a note at a point measured on the picture", async () => {
+    await openPicture("/tmp/shot.png");
+    await click("[data-image-note]");
+    expect(document.body.textContent).toContain("Click the picture to pin the note, or press Enter for no pin");
+    const image = find<HTMLImageElement>('[role="dialog"] img')!;
+    Object.defineProperties(image, { naturalWidth: { value: 100 }, naturalHeight: { value: 100 } });
+    // A wide box: the square picture sits in the middle of it.
+    vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 200));
+    await act(async () => {
+      image.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 150, clientY: 150 }));
+    });
+    await write("This button");
+    expect(wheres()).toEqual([{ kind: "image", path: "/tmp/shot.png", point: { x: 0.25, y: 0.75 } }]);
+    expect(find("[data-image-pin]")!.textContent).toBe("1");
+  });
+
+  it("adds an unpinned note with Enter, under the picture's name", async () => {
+    await openPicture();
+    await click("[data-image-note]");
+    await key("Enter");
+    await write("All of it");
+    expect(wheres()).toEqual([{ kind: "image", path: "shot.png", point: null }]);
+    expect(find("[data-image-pin]")).toBeNull();
+  });
+
+  it("leaves pin mode, then the note box, with Escape before closing", async () => {
+    await openPicture();
+    await click("[data-image-note]");
+    await key("Escape");
+    expect(find("[data-image-zoom]")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("press Enter for no pin");
+    await click("[data-image-note]");
+    await key("Enter");
+    await key("Escape");
+    expect(find("[data-note-box]")).toBeNull();
+    expect(find("[data-image-zoom]")).not.toBeNull();
+    await key("Escape");
+    expect(find("[data-image-zoom]")).toBeNull();
+  });
+
+  it("says when the tray is full and keeps the text", async () => {
+    for (let i = 0; i < 200; i += 1) {
+      addTrayNote(chatId, { kind: "preview", path: "a.html" }, "x");
+    }
+    await openPicture();
+    await click("[data-image-note]");
+    await key("Enter");
+    await write("One more");
+    expect(find('[data-note-box] [role="alert"]')!.textContent).toBe("The notes tray is full");
+    expect(find<HTMLTextAreaElement>("[data-note-box] textarea")!.value).toBe("One more");
+  });
+
+  it("offers nothing without a chat", async () => {
+    await openPicture(undefined, false);
+    expect(find("[data-image-note]")).toBeNull();
+  });
+});
+
+const preview = () =>
+  createElement(HtmlPreview, {
+    source: "<h1>Hi</h1>", path: "/repo/docs/page.html", cwd: "/repo",
+    active: true, full: false, onFullChange: () => {},
+  });
+
+describe("preview page notes", () => {
+  it("notes the whole page by its path in the chat's folder", async () => {
+    await render(preview());
+    await click("[data-preview-note]");
+    await write("Too wide");
+    expect(wheres()).toEqual([{ kind: "preview", path: "docs/page.html" }]);
+  });
+
+  it("notes one problem with its text", async () => {
+    await render(preview());
+    const frame = find<HTMLIFrameElement>("iframe")!;
+    // Page loading is disabled, so happy-dom can leave contentWindow empty.
+    if (!frame.contentWindow) {
+      Object.defineProperty(frame, "contentWindow", { value: {} });
+    }
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: "monocode:preview-problem", kind: "script", url: "", detail: "boom" },
+          source: frame.contentWindow,
+        }),
+      );
+    });
+    await click("button[aria-expanded]");
+    await click('[data-preview-problem-note]');
+    await write("Fix this");
+    const [where] = wheres();
+    expect(where).toMatchObject({ kind: "preview", path: "docs/page.html" });
+    expect(where.kind === "preview" && where.quote).toContain("boom");
+  });
+
+  it("offers nothing without a chat", async () => {
+    await render(preview(), false);
+    expect(find("[data-preview-note]")).toBeNull();
+  });
+});
+
+async function editor(value: string, original: string | null, known = true) {
+  vi.spyOn(EditorView.prototype, "coordsAtPos").mockReturnValue({ left: 0, right: 0, top: 0, bottom: 0 });
+  await render(
+    createElement(CodeMirrorEditor, {
+      path: "/repo/src/a.ts", commentPath: "src/a.ts", value,
+      showDiff: original !== null, gitOriginal: original, active: true,
+      onDirtyChange: () => {}, onErrorCountChange: () => {},
+      onSave: async () => {}, canAutosave: () => false,
+    }),
+    known,
+  );
+  return EditorView.findFromDOM(find<HTMLElement>(".cm-editor")!)!;
+}
+
+async function selectLines(view: EditorView, from: number, to: number) {
+  // Focused, happy-dom reports the selection back in the middle of the update.
+  view.contentDOM.blur();
+  await act(async () => {
+    view.dispatch({ selection: { anchor: view.state.doc.line(from).from, head: view.state.doc.line(to).to } });
+  });
+}
+
+describe("editor notes", () => {
+  it("notes the selected lines, at most five", async () => {
+    const view = await editor("1\n2\n3\n4\n5\n6\n7\n", null);
+    await selectLines(view, 2, 7);
+    await click("[data-editor-note]");
+    await write("Why");
+    expect(wheres()).toEqual([
+      { kind: "diff", path: "src/a.ts", line: 2, side: "context", quote: "2\n3\n4\n5\n6" },
+    ]);
+  });
+
+  it("marks an added line in the git diff", async () => {
+    const view = await editor("a\nnew\nc\n", "a\nold\nc\n");
+    await selectLines(view, 2, 2);
+    await click("[data-editor-note]");
+    await write("Added");
+    expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "add", quote: "new" }]);
+  });
+
+  it("notes a deleted line with its old number", async () => {
+    await editor("a\nc\n", "a\nold\nc\n");
+    await select(find(".cm-gitDeletedLine")!);
+    await click("[data-editor-note]");
+    await write("Keep it");
+    expect(wheres()).toEqual([{ kind: "diff", path: "src/a.ts", line: 2, side: "del", quote: "old" }]);
+  });
+
+  it("offers nothing without a chat", async () => {
+    const view = await editor("a\n", null, false);
+    await selectLines(view, 1, 1);
+    expect(find("[data-editor-note]")).toBeNull();
+    expect(document.body.textContent).toContain("Add to chat");
+  });
+});

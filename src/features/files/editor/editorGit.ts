@@ -310,6 +310,16 @@ export function diffLineStatsFromState(state: EditorState): {
   );
 }
 
+/** Whether the git diff shows this line of the file as added. */
+export function gitLineAdded(state: EditorState, lineNumber: number): boolean {
+  const chunks = state.field(chunksField, false);
+  if (!chunks || !state.field(originalField, false)) {
+    return false;
+  }
+  const { from } = state.doc.line(lineNumber);
+  return chunks.some((chunk) => chunk.fromB <= from && from < chunk.toB);
+}
+
 export function setGitOriginal(
   view: EditorView,
   original: string | null,

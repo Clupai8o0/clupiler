@@ -5,7 +5,9 @@ import { copyText } from "../../../platform/tauri/clipboard";
 import { basename, statFiles } from "../../../platform/tauri/fs";
 import { joinPath } from "../../../shared/lib/paths";
 import { FullScreenSurface } from "../../../shared/ui/FullScreenSurface";
-import { AlertCircle, RotateCcw } from "../../../shared/ui/icons";
+import { AlertCircle, MessageSquarePlus, RotateCcw } from "../../../shared/ui/icons";
+import { PreviewNoteBox, type PreviewNoteTarget } from "../../reviewNotes/ui/PreviewNoteBox";
+import { useReviewChat } from "../../reviewNotes/ui/ReviewChat";
 import { htmlPreviewUrl } from "../model/filePreview";
 import { watchFile } from "../model/fileWatch";
 import {
@@ -60,7 +62,13 @@ function watchKey(frame: Frame | null): string {
   return [...paths].join("\0");
 }
 
-function ProblemList({ frame }: { frame: Frame }) {
+function ProblemList({
+  frame,
+  onNote,
+}: {
+  frame: Frame;
+  onNote?: (problem: string, anchor: DOMRect) => void;
+}) {
   const [feedback, setFeedback] = useState("");
   useEffect(() => {
     if (!feedback) {
@@ -77,6 +85,19 @@ function ProblemList({ frame }: { frame: Frame }) {
           <li key={key}>
             <strong className="font-medium">{what}</strong>
             <p className="text-content/70">{why}</p>
+            {onNote ? (
+              <button
+                type="button"
+                data-preview-problem-note=""
+                aria-label={`Add note on problem: ${what}`}
+                onClick={(event) =>
+                  onNote(`${what} — ${why}`, event.currentTarget.getBoundingClientRect())
+                }
+                className="mt-1 rounded-md bg-content/10 px-2 py-0.5 text-[11px] hover:bg-content/15 focus-visible:outline focus-visible:outline-accent"
+              >
+                Note
+              </button>
+            ) : null}
           </li>
         ))}
       </ul>
@@ -120,6 +141,15 @@ export function HtmlPreview({
     () => !document.hidden,
   );
   const active = paneActive && documentVisible;
+  const chat = useReviewChat();
+  const [noting, setNoting] = useState<PreviewNoteTarget | null>(null);
+  // The box floats over the app, so it must not outlive its page.
+  useEffect(() => {
+    if (!paneActive) {
+      setNoting(null);
+    }
+    return () => setNoting(null);
+  }, [paneActive, path]);
   const [frames, setFrames] = useState<Frame[]>([]);
   const shown = frames[0] ?? null;
   const elements = useRef(new Map<string, HTMLIFrameElement>());
@@ -424,6 +454,20 @@ export function HtmlPreview({
           {shown.problems.length === 1 ? "problem" : "problems"} on this page
         </button>
       ) : null}
+      {chat ? (
+        <button
+          type="button"
+          data-preview-note=""
+          aria-label="Add note about this page"
+          title="Add note about this page"
+          onClick={(event) =>
+            setNoting({ anchor: event.currentTarget.getBoundingClientRect(), path })
+          }
+          className="grid size-5 shrink-0 place-items-center rounded text-content/45 hover:bg-content/10 hover:text-content focus-visible:outline focus-visible:outline-accent"
+        >
+          <MessageSquarePlus className="size-3" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      ) : null}
       <button
         type="button"
         aria-label="Reload HTML preview"
@@ -459,7 +503,15 @@ export function HtmlPreview({
         </div>
       )}
       {shown?.expanded && shown.problems.length > 0 && (
-        <ProblemList key={shown.id} frame={shown} />
+        <ProblemList
+          key={shown.id}
+          frame={shown}
+          onNote={
+            chat
+              ? (problem, anchor) => setNoting({ anchor, path: shown.path, problem })
+              : undefined
+          }
+        />
       )}
       {error ? (
         <div
@@ -528,6 +580,14 @@ export function HtmlPreview({
           {active ? "Rendering HTML…" : "Preview paused"}
         </div>
       )}
+      {chat && noting ? (
+        <PreviewNoteBox
+          key={`${noting.path}\n${noting.problem ?? ""}`}
+          chat={chat}
+          target={noting}
+          onDismiss={() => setNoting(null)}
+        />
+      ) : null}
     </FullScreenSurface>
   );
 }
