@@ -53,6 +53,20 @@ describe("holding a chat's notes back", () => {
     expect(notesHeld("chat")).toBe(false);
   });
 
+  it("comes back with the held note, when a note was added here while the chat was away", () => {
+    addTrayNote("chat", page, "first");
+    setNotesHeld("chat", true);
+    const first = trayNotes("chat");
+    // Another window took the chat over; this one only views it and sees no notes.
+    saveReview("chat", undefined);
+    addTrayNote("chat", page, "added while viewing");
+    expect(notesHeld("chat")).toBe(false);
+
+    saveReview("chat", JSON.stringify({ notes: [...first, ...trayNotes("chat")] }));
+    expect(trayNotes("chat")).toHaveLength(2);
+    expect(notesHeld("chat")).toBe(true);
+  });
+
   it("does not pass on a hold whose notes are gone when the draft moves", () => {
     addTrayNote("draft", page, "first");
     setNotesHeld("draft", true);

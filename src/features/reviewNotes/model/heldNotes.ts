@@ -41,12 +41,10 @@ export function setNotesHeld(chatId: string, hold: boolean): void {
 onTrayEmptied((chatId) => setNotesHeld(chatId, false));
 
 // A note added beside held ones is held with them. Added to a tray whose held
-// notes are gone, it ends what is left of the hold.
+// notes are away it is not held, and the hold returns only if they do.
 onNoteAdded((chatId, note) => {
   if (notesHeld(chatId)) {
     held.get(chatId)?.add(note.id);
-  } else {
-    held.delete(chatId);
   }
 });
 

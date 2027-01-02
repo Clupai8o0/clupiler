@@ -1362,7 +1362,7 @@ export function CodeMirrorEditor({
         }
         onDismiss={() => setSelectionTarget(null)}
       />
-      {chat && noteTarget ? (
+      {chat && noteTarget && active ? (
         <EditorNoteBox
           chat={chat}
           path={path}

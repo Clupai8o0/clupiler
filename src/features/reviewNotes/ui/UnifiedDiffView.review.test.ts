@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -241,6 +241,31 @@ describe("a line comment", () => {
     expect(find("[data-note-box]")).not.toBeNull();
     await render([model("a.ts")], { visible: false });
     expect(find("[data-note-box]")).toBeNull();
+  });
+
+  it("is out of the page in the same pass that hides the diff, before the message box looks for it", async () => {
+    const files = [model("a.ts")];
+    const seen: boolean[] = [];
+    // Stands for the message box: its focus effect runs in that pass and is not run again.
+    function Probe({ visible }: { visible: boolean }) {
+      useEffect(() => {
+        seen.push(!!document.querySelector("[data-note-box]"));
+      }, [visible]);
+      return null;
+    }
+    const session = { id: chatId, harness: "claude" as const, model: "claude:opus", cwd: "/repo" };
+    const tree = (visible: boolean) => createElement(ReviewChatProvider, {
+      session,
+      children: [
+        createElement(UnifiedDiffView, { key: "view", files, visible }),
+        createElement(Probe, { key: "probe", visible }),
+      ],
+    });
+    await act(async () => root.render(tree(true)));
+    await click(gutter);
+    expect(find("[data-note-box]")).not.toBeNull();
+    await act(async () => root.render(tree(false)));
+    expect(seen.at(-1)).toBe(false);
   });
 
   it("can still go to the message box", async () => {

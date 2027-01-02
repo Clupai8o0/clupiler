@@ -580,7 +580,7 @@ export function HtmlPreview({
           {active ? "Rendering HTML…" : "Preview paused"}
         </div>
       )}
-      {chat && noting ? (
+      {chat && noting && paneActive ? (
         <PreviewNoteBox
           key={`${noting.path}\n${noting.problem ?? ""}`}
           chat={chat}

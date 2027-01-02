@@ -257,7 +257,8 @@ export function UnifiedDiffView({
     target: DiffCommentComposerTarget;
   } | null>(null);
   // The box floats over the window, so it would stay up behind another tab
-  // and keep the message box from taking the keys.
+  // and keep the message box from taking the keys. It is also not drawn while
+  // hidden, so it is gone in the same pass and not one later.
   useEffect(() => {
     if (!isVisible) setComment(null);
   }, [isVisible]);
@@ -719,7 +720,7 @@ export function UnifiedDiffView({
           }}
         />
       </div>
-      {comment ? (
+      {comment && isVisible ? (
         <DiffCommentComposer
           chatId={chat?.chatId}
           path={comment.path}
