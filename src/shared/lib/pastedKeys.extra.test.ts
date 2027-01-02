@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findKeys, hideGluedKeys, hideKeys } from "./pastedKeys";
+import { findKeys, hideKeys } from "./pastedKeys";
 
 const value = "Ab9d".repeat(8);
 const token = ["eyJ" + value, value, value].join(".");
@@ -48,21 +48,5 @@ describe("pasted credentials", () => {
     const header = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----";
     expect(hideKeys([header, value, header.replace("BEGIN", "END")].join("\n")).text)
       .toBe("[key hidden]");
-  });
-});
-
-describe("keys glued to the word before them", () => {
-  const glued = "sk-" + "Ab9d".repeat(8);
-
-  it("are hidden by the wider scan used for text that is saved", () => {
-    expect(hideKeys("Bearer" + glued).hidden).toBe(0);
-    expect(hideGluedKeys("Bearer" + glued)).toBe("Bearer[key hidden ····Ab9d]");
-    expect(hideGluedKeys("use " + glued + " now")).toBe("use [key hidden ····Ab9d] now");
-  });
-
-  it("leaves ordinary hyphenated words alone", () => {
-    for (const text of ["fix task-123-fix-the-login-bug", "risk-assessment-framework-v2", "desk-lamp-and-bookshelf-notes"]) {
-      expect(hideGluedKeys(text)).toBe(text);
-    }
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { findKeys, hideKeys, type KeyHit } from "../../../shared/lib/pastedKeys";
+import { rememberSentKeys } from "../model/sentKeys";
 
 export type KeyChoice = "hide" | "send";
 
@@ -260,8 +261,13 @@ export function useKeyGuard(
       return null;
     }
     align(text);
-    const hits = findKeys(text, restored.current);
     const allowed = new Map(restored.current.map(({ start, end }) => [start, end]));
+    // A key put back by Undo keeps its known end. A rescan would take the
+    // word typed against it as part of the key.
+    const hits = findKeys(text, restored.current).map((hit) => {
+      const end = allowed.get(hit.start);
+      return end !== undefined && end < hit.end ? { ...hit, end } : hit;
+    });
     if (!choice && hits.some(({ start, end }) => allowed.get(start) !== end)) {
       paste.current = null;
       question.current = text;
@@ -273,6 +279,7 @@ export function useKeyGuard(
     const masked = hideKeys(text, hits).text;
     // Even a rejected send must leave a safe draft and no reusable approval.
     if (field.current) replace(field.current, masked);
+    if (choice !== "hide") rememberSentKeys(text, masked);
     return { text: choice === "hide" ? masked : text, masked };
   }
 

@@ -82,26 +82,3 @@ export function hideKeys(text: string, hits = findKeys(text)): { text: string; h
   }
   return { text: result + text.slice(from), hidden: hits.length };
 }
-
-// The same shapes with no edge required before them.
-const gluedShapes = shapes.map(([pattern, kind]): [RegExp, string] => [
-  new RegExp(pattern.source.replace(/^\\b|^\(\?<!\[\\w-\]\)/, ""), "g"), kind,
-]);
-
-/** For text about to be saved with no record of where its keys are. Also
- * hides a key pasted straight after a word ("Bearersk-..."), which the
- * normal scan leaves alone. Such a match must look random (upper case, lower
- * case and a digit), so "task-123-fix-the-login-bug" stays as it is. */
-export function hideGluedKeys(text: string): string {
-  const glued: KeyHit[] = [];
-  for (const [pattern, kind] of gluedShapes) {
-    for (const match of text.matchAll(pattern)) {
-      const value = match[0];
-      if (!match.index || !/\w/.test(text[match.index - 1])) continue;
-      if (/[a-z]/.test(value) && /[A-Z]/.test(value) && /\d/.test(value)) {
-        glued.push({ start: match.index, end: match.index + value.length, kind });
-      }
-    }
-  }
-  return hideKeys(text, findKeys(text, glued)).text;
-}

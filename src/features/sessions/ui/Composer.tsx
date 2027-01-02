@@ -181,6 +181,7 @@ import {
   ORCHESTRATOR_COMMAND,
 } from "../model/orchestratorCommand";
 import { consumeDraftCommand, DRAFT_COMMAND } from "../model/draftCommand";
+import { hideSentKeys } from "../model/sentKeys";
 import { consumeStashCommand, STASH_COMMAND } from "../model/stashCommand";
 import { StashChip, useComposerStash } from "./ComposerStash";
 import { savedDraftRevision } from "../data/chatStateStore";
@@ -1470,7 +1471,7 @@ export function Composer({
       rememberAttachmentRead(retired.then(() => true));
     }
     restoreDraft(
-      lastTurnRecall.text,
+      hideSentKeys(lastTurnRecall.text),
       lastTurnRecall.attachments,
       new Set(lastTurnRecall.attachments.map((file) => file.id)),
     );

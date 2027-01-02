@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { rememberSentKeys } from "../model/sentKeys";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -200,6 +201,8 @@ it.each(["chat", "mono"])("recalls a key sent on purpose as its marker in %s", a
     { id: "b", role: "user", text: "use " + sent },
     { id: "c", role: "user", text: "Bearer" + sent },
   ] });
+  // What the message box keeps when such a key is sent on purpose.
+  rememberSentKeys("Bearer" + sent, "Bearer[key hidden ····Ab9d]");
   await key(field, "ArrowUp");
   expect(field.value).toBe("Bearer[key hidden ····Ab9d]");
   await key(field, "ArrowUp");

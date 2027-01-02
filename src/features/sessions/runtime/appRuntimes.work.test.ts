@@ -92,6 +92,20 @@ describe("which runtimes still work", () => {
     expect(runtimeWorksUnattended({ ...queued, editingId: "m1", stopUnconfirmed: true })).toBe(true);
   });
 
+  it("does not count a turn that waits for the person's answer as unattended work", () => {
+    const runtime = ensureRuntime(codexSession(), () => hooks().value);
+    const busy = { ...runtime.snapshot(), phase: "running" as const };
+    const asked = { ...busy, requests: [{ status: "pending" } as never] };
+    expect(runtimeWorksUnattended(busy)).toBe(true);
+    expect(runtimeWorksUnattended(asked)).toBe(false);
+    expect(runtimeWorksUnattended({ ...busy, requests: [{ status: "answered" } as never] })).toBe(true);
+    expect(runtimeWorks(asked)).toBe(true);
+    // The queue cannot go before the answer does.
+    expect(runtimeWorksUnattended({ ...asked, queue: [message("m1")] })).toBe(false);
+    // A background job keeps going without the answer.
+    expect(runtimeWorksUnattended({ ...asked, jobs: [{ id: "j1" } as never] })).toBe(true);
+  });
+
   it("tells when a runtime is dropped", async () => {
     const session = codexSession();
     const h = hooks();

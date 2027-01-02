@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { MonoComposer } from "../../monos/ui/MonoComposer";
 import { QuickComposer } from "../../quick-composer/ui/QuickComposer";
 import { clearComposerDraft, getComposerDraft } from "../model/draftCache";
+import { hideSentKeys } from "../model/sentKeys";
 import { Composer } from "./Composer";
 import { MessageQueue } from "./MessageQueue";
 
@@ -337,6 +338,27 @@ it("keeps a pasted key apart from the word it was pasted against", async () => {
   expect(field.value).toBe(key + "Please explain this");
   type(key + " Please explain this");
   expect(onDraftChange).not.toHaveBeenCalledWith(expect.stringContaining(key));
+});
+
+it.each(["main", "Mono"])("sends an undone key once, with the word after it, in %s", async (which) => {
+  await render(which);
+  type("Please explain this");
+  act(() => field.setSelectionRange(0, 0));
+  paste(key);
+  await click("Undo");
+  await enter();
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(onSubmit.mock.calls[0][0]).toBe(key + "Please explain this");
+});
+
+it.each(["main", "Mono"])("remembers the hidden form of a key sent straight after a word in %s", async (which) => {
+  await render(which);
+  type("Bearer");
+  paste(key);
+  await click("Undo");
+  await enter();
+  expect(onSubmit.mock.calls[0][0]).toBe("Bearer" + key);
+  expect(hideSentKeys("Bearer" + key)).toBe("Bearer" + marker);
 });
 
 it("keeps the text after an unfinished key block pasted in front of it", async () => {
